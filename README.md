@@ -64,12 +64,14 @@ flowchart LR
 ### 2. 抗幻觉：检索融合 + 双重校验
 
 ```
-query ─┬─ Dense(Chroma, cosine) ─┐
-       └─ Sparse(BM25, 中英分词) ─┴─ RRF 融合 ─ 单篇配额 ─ [可选 LLM 精排] ─ Top-K
+问题 ─┬─ 中文问题改写为英文检索语句（跨语言召回，失败自动降级）
+      ├─ Dense(Chroma, cosine) ─┐
+      └─ Sparse(BM25, 中英分词) ─┴─ RRF 融合 ─ 单篇配额 ─ [可选 LLM 精排] ─ Top-K
 ```
 - 回答只允许使用 `[S#]` 片段，越界引用会被标记；
 - 数字校验：回答中未在原文出现的数值会触发告警，避免“看起来很合理”的虚构指标；
-- 置信度由检索相似度、引用覆盖率与融合分共同给出。
+- 置信度由检索相似度、引用覆盖率与融合分共同给出；
+- 中文提问检索英文文献时，多路召回显著优于单路：同一篇 BERT 文献，召回片段从「结论页 / 参考文献页」变为「2.3 / 3.1 正文小节」，回答由「无法找到依据」变为可溯源结论。
 
 ### 3. 真实引用图谱，而不是“假连线”
 
@@ -139,12 +141,16 @@ python app.py                 # http://localhost:8000
 ```ini
 LLM_PROVIDER=openai
 OPENAI_BASE_URL=https://api.deepseek.com/v1
-OPENAI_API_KEY=sk-你的密钥
 OPENAI_MODEL=deepseek-chat
-OPENAI_EMBED_MODEL=text-embedding-3-small
+DEEPSEEK_API_KEY=sk-你的密钥
+
+# DeepSeek 没有 Embedding 接口，向量仍用本地 Ollama
+EMBED_PROVIDER=ollama
+EMBED_MODEL=nomic-embed-text
 ```
 
 DeepSeek / 通义 / vLLM / OneAPI 等任何 OpenAI 兼容服务均可，重启即生效。
+密钥变量名优先读 `DEEPSEEK_API_KEY`，其次 `OPENAI_API_KEY`（避免系统里其他工具残留的 `OPENAI_API_KEY` 覆盖本项目配置）。
 注意：切换向量模型会使用新的 Chroma 集合，需对已有文献「重建索引」。
 
 ---
@@ -170,9 +176,15 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
-| `LLM_PROVIDER` | `ollama` / `openai` | `ollama` |
+| `LLM_PROVIDER` | 对话后端：`ollama` / `openai`（任意 OpenAI 兼容接口） | `ollama` |
+| `EMBED_PROVIDER` | 向量后端：可与对话后端不同（DeepSeek 无向量接口，建议 `ollama`） | `ollama` |
 | `LLM_MODEL` | 本地对话模型 | `qwen2.5:7b` |
 | `EMBED_MODEL` | 本地向量模型 | `nomic-embed-text` |
+| `OPENAI_BASE_URL` | 云端兼容接口地址 | `https://api.deepseek.com/v1` |
+| `OPENAI_MODEL` | 云端对话模型 | `deepseek-chat` |
+| `DEEPSEEK_API_KEY` | DeepSeek 密钥（优先于 `OPENAI_API_KEY`） | 空 |
+| `OPENAI_API_KEY` | 其他 OpenAI 兼容服务的通用密钥 | 空 |
+| `OPENAI_EMBED_MODEL` | 仅 `EMBED_PROVIDER=openai` 时使用 | `text-embedding-3-small` |
 | `TOP_K` | 检索片段数 | `6` |
 | `RERANK` | `off` / `llm` 精排 | `off` |
 | `MAX_AGENT_STEPS` | Agent 最大工具轮数 | `4` |
@@ -188,16 +200,25 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/api/library/upload` | 批量上传 PDF，后台解析 |
+| GET | `/api/health` | 模型 / 索引 / 文献库健康状态 |
+| GET | `/api/config` | 前端可读的非敏感配置 |
 | GET | `/api/papers` | 文献列表与库统计 |
+| POST | `/api/library/upload` | 批量上传 PDF，后台解析入库 |
 | GET | `/api/papers/{id}` | 详情（目录 / 章节 / 表格 / 引用 / 去重结论） |
+| GET | `/api/papers/{id}/refs` | 参考文献条目 |
+| DELETE | `/api/papers/{id}` | 删除文献并清理索引 |
+| POST | `/api/papers/{id}/reindex` | 重建索引 |
+| POST | `/api/papers/{id}/resolve` | 确认版本冲突处理策略 |
 | GET | `/api/papers/{id}/file` | 原始 PDF（供 PDF.js） |
 | GET | `/api/papers/{id}/pages/{n}.png` | 页面渲染 |
+| GET | `/api/papers/{id}/page-text` | 单页文本层 |
 | GET | `/api/papers/{id}/diff/{other}` | 版本差异 |
+| POST | `/api/papers/{id}/diff/{other}/summary` | AI 解读版本修订（SSE） |
+| POST | `/api/rag/search` | 仅检索，不生成答案 |
 | POST | `/api/rag/answer` | 抗幻觉问答（SSE） |
 | POST | `/api/agent/stream` | Agent 规划与工具调用（SSE） |
 | POST | `/api/translate/stream` | 划词 / 段落翻译（SSE） |
-| POST | `/api/translate/page` | 整页翻译 |
+| POST | `/api/translate/page` | 整页翻译（带缓存） |
 | GET | `/api/graph` | 引用图谱指标 |
 | POST | `/api/graph/survey` | 领域综述（SSE） |
 | POST | `/api/graph/future` | Future Work 去重挖掘（SSE） |
@@ -207,9 +228,10 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 | POST | `/api/viz/chart` | 生成 ECharts 配置与复现脚本 |
 | POST | `/api/viz/caption` | 学术图注 |
 | POST | `/api/arxiv/search` | arXiv 检索 |
-| POST | `/api/arxiv/ingest` | 下载并入库 |
+| GET | `/api/arxiv/latest` | 分类最新论文 |
 | GET | `/api/arxiv/recommend` | 个性化推荐 |
-| GET | `/api/health` | 模型 / 索引 / 库健康状态 |
+| POST | `/api/arxiv/ingest` | 下载并入库 |
+| POST | `/api/feedback` | 推荐反馈调权 |
 
 ---
 
@@ -282,10 +304,18 @@ chuizhi-cup/
 - 表格抽取基于 PyMuPDF 版面检测，超长文档仅扫描前 30 页；
 - 标题 / 作者启发式抽取对特殊排版（双栏、竖排）可能需要人工校正；
 - 扫描件 OCR 需要本机 Tesseract 或配置 `VISION_MODEL`，未配置时会明确标注而不是伪造正文；
-- 引用图谱的完整性取决于 PDF 参考文献区可解析程度，未匹配条目会保留原始文本供人工确认。
+- 引用图谱的完整性取决于 PDF 参考文献区可解析程度，未匹配条目会保留原始文本供人工确认；
+- 分块为定长窗口（默认 700 字 / 重叠 100），事实句可能被切断，个别细节不落在 Top-K 内，后续将以相邻块扩展（small-to-big）改进。
 
 ---
 
-## 十二、演示
+## 十二、演示与提交材料
 
-5–8 分钟演示流程与讲解词见 [`演示脚本.txt`](演示脚本.txt)。
+| 材料 | 说明 |
+| --- | --- |
+| [演示脚本.txt](演示脚本.txt) | 7–8 分钟演示流程、操作步骤、讲解词与常见追问 |
+| [作品说明书.md](作品说明书.md) | 选题背景、总体架构、六大模块实现、创新点、评测记录、工程规范 |
+| [.env.example](.env.example) | 全部可配置项模板，密钥只从环境变量注入 |
+| `Dockerfile` / `docker-compose.yml` | 单容器与「应用 + Ollama」双服务编排 |
+
+演示前建议清空 `data/` 中除 `.gitkeep` 外的运行数据，保证从文献库为空的初始状态开始演示。
