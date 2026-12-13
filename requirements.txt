@@ -1,0 +1,30 @@
+# ============================================================
+# ScholarAgent 运行依赖（Python 3.11+，推荐 3.12/3.13）
+# 安装：pip install -r requirements.txt
+# ============================================================
+
+# --- Web 服务（前后端分离：FastAPI 提供 REST + SSE）---
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+jinja2>=3.1.0
+
+# --- 大模型 / 向量 ---
+openai>=1.40.0            # OpenAI 兼容客户端，同时驱动 Ollama / DeepSeek 等
+chromadb>=1.0.0           # 向量数据库（Dense 检索）
+numpy>=1.26.0
+pandas>=2.2.0             # CSV 数据可视化
+
+# --- 文档解析与图计算 ---
+pymupdf>=1.24.0           # PDF 渲染、文本/版面/表格抽取
+networkx>=3.2.0           # 引用图谱 PageRank / HITS / 社区发现
+
+# --- 工具与配置 ---
+pydantic>=2.7.0
+pydantic-settings>=2.3.0
+httpx>=0.27.0             # arXiv API / PDF 下载
+mmh3>=4.1.0               # SimHash 语义指纹（去重）
+
+# --- 可选：本地 Tesseract OCR ---
+# pytesseract>=0.3.10
+# pillow>=10.0.0
