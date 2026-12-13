@@ -1,0 +1,182 @@
+"""模型接入层：OpenAI 兼容协议统一驱动 Ollama 与云端大模型。
+
+- 对话 / 流式 / Function Calling / 多模态 OCR 全部走同一套客户端；
+- 向量化同时兼容 Ollama 原生 /api/embed 与 OpenAI /embeddings；
+- 通过 LLM_PROVIDER 一键切换，业务代码不感知后端差异。
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+from typing import Any, AsyncIterator
+
+import httpx
+from openai import AsyncOpenAI
+
+from .config import settings
+
+_client: AsyncOpenAI | None = None
+_health: tuple[float, bool, str] | None = None
+
+EMBED_BATCH = 32
+
+
+def client() -> AsyncOpenAI:
+    global _client
+    if _client is None:
+        _client = AsyncOpenAI(
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key or "none",
+            timeout=httpx.Timeout(600.0, connect=15.0),
+            max_retries=1,
+        )
+    return _client
+
+
+# ------------------------------------------------------------------ 对话
+async def chat(
+    messages: list[dict],
+    *,
+    temperature: float = 0.2,
+    max_tokens: int | None = None,
+    model: str | None = None,
+) -> str:
+    resp = await client().chat.completions.create(
+        model=model or settings.llm_name,
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    return (resp.choices[0].message.content or "").strip()
+
+
+async def stream_chat(
+    messages: list[dict],
+    *,
+    temperature: float = 0.2,
+    max_tokens: int | None = None,
+    model: str | None = None,
+) -> AsyncIterator[str]:
+    """Token 级流式输出，供 SSE 接口直接透传。"""
+    stream = await client().chat.completions.create(
+        model=model or settings.llm_name,
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        stream=True,
+    )
+    async for chunk in stream:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        if delta and delta.content:
+            yield delta.content
+
+
+async def chat_with_tools(
+    messages: list[dict],
+    tools: list[dict],
+    *,
+    temperature: float = 0.0,
+    model: str | None = None,
+) -> Any:
+    """Function Calling：返回原始 message 对象（可能含 tool_calls）。"""
+    resp = await client().chat.completions.create(
+        model=model or settings.llm_name,
+        messages=messages,
+        tools=tools,
+        tool_choice="auto",
+        temperature=temperature,
+    )
+    return resp.choices[0].message
+
+
+async def json_chat(system: str, user: str, *, temperature: float = 0.0) -> str:
+    """要求模型输出 JSON 文本（调用方负责解析与容错）。"""
+    return await chat(
+        [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        temperature=temperature,
+    )
+
+
+# ------------------------------------------------------------------ 向量化
+async def embed_texts(texts: list[str]) -> list[list[float]]:
+    if not texts:
+        return []
+    out: list[list[float]] = []
+    for i in range(0, len(texts), EMBED_BATCH):
+        batch = [t or " " for t in texts[i:i + EMBED_BATCH]]
+        out.extend(await _embed_batch(batch))
+    return out
+
+
+async def _embed_batch(batch: list[str]) -> list[list[float]]:
+    try:
+        resp = await client().embeddings.create(model=settings.embed_name, input=batch)
+        ordered = sorted(resp.data, key=lambda d: d.index)
+        return [list(d.embedding) for d in ordered]
+    except Exception:
+        # Ollama 兜底：走原生 /api/embed 接口
+        if settings.llm_provider != "ollama":
+            raise
+        url = settings.ollama_base_url.rstrip("/") + "/api/embed"
+        async with httpx.AsyncClient(timeout=300) as hc:
+            r = await hc.post(url, json={"model": settings.embed_name, "input": batch})
+            r.raise_for_status()
+            return r.json()["embeddings"]
+
+
+async def embed_query(text: str) -> list[float]:
+    vectors = await embed_texts([text])
+    return vectors[0]
+
+
+# ------------------------------------------------------------------ 视觉 OCR
+async def vision_extract(image_png: bytes, prompt: str) -> str:
+    """用多模态模型识别扫描页（需在 .env 配置 VISION_MODEL）。"""
+    model = settings.vision_model or ("gpt-4o-mini" if settings.llm_provider == "openai" else "")
+    if not model:
+        raise RuntimeError("未配置 VISION_MODEL，无法使用视觉 OCR")
+    b64 = base64.b64encode(image_png).decode()
+    resp = await client().chat.completions.create(
+        model=model,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+            ],
+        }],
+        temperature=0.0,
+    )
+    return (resp.choices[0].message.content or "").strip()
+
+
+# ------------------------------------------------------------------ 健康检查
+async def health(force: bool = False) -> dict:
+    global _health
+    if not force and _health and time.time() - _health[0] < 10:
+        return {"ok": _health[1], "detail": _health[2], "provider": settings.llm_provider,
+                "model": settings.llm_name}
+    ok, detail = False, ""
+    try:
+        if settings.llm_provider == "ollama":
+            async with httpx.AsyncClient(timeout=5) as hc:
+                r = await hc.get(settings.ollama_base_url.rstrip("/") + "/api/tags")
+                r.raise_for_status()
+                names = [m["name"] for m in r.json().get("models", [])]
+                detail = f"Ollama 在线，模型：{', '.join(names)}"
+                ok = any(n.split(":")[0] == settings.llm_name.split(":")[0] for n in names)
+                if not ok:
+                    detail += f"（未找到 {settings.llm_name}）"
+        else:
+            await asyncio.sleep(0)
+            resp = await client().models.list()
+            names = [m.id for m in resp.data]
+            ok = True
+            detail = f"在线，可用模型 {len(names)} 个"
+    except Exception as exc:  # noqa: BLE001
+        detail = f"连接失败：{type(exc).__name__}: {exc}"
+    _health = (time.time(), ok, detail)
+    return {"ok": ok, "detail": detail, "provider": settings.llm_provider, "model": settings.llm_name}

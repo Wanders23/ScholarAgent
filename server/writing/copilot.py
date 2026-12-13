@@ -1,0 +1,207 @@
+"""学术 Copilot：无幻觉论文框架、架构图脚本生成、CSV 数据可视化与图注提炼。"""
+from __future__ import annotations
+
+import io
+import json
+import re
+from typing import AsyncIterator
+
+import pandas as pd
+
+from .. import db, llm
+from ..rag import hybrid
+
+OUTLINE_PROMPT = """你是顶级学术导师。请基于给定主题与本地文献片段，输出一份可直接用于开题的中文论文框架：
+1. 结构包含：标题、Abstract（150 字）、1 引言、2 相关工作、3 方法、4 实验设计、5 讨论、6 结论；
+2. 每个小节给出 2-4 条写作要点，关键论断必须标注引用编号，如 [1][3]；
+3. 引用编号只能来自“允许引用的文献列表”，禁止出现列表之外的编号；
+4. 不得编造实验数据、指标或结论，缺失处写“待补充实验”；
+5. 使用 Markdown 标题与列表，语言严谨、不要空话。"""
+
+
+async def outline_stream(topic: str) -> AsyncIterator[dict]:
+    try:
+        hits = await hybrid.retrieve(topic, k=6)
+    except Exception:  # noqa: BLE001
+        hits = []
+    context = hybrid.context_block(hits, max_chars=5000) or "（当前文献库为空）"
+    papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
+    refs = [f"[{i}] {p.get('title')}（{p.get('authors') or '作者未知'}，{p.get('year') or '年份未知'}）"
+            for i, p in enumerate(papers, start=1)]
+    ref_text = "\n".join(refs) or "（无，请在正文中避免引用编号）"
+
+    yield {"type": "status", "message": f"检索到 {len(hits)} 个支撑片段，生成框架中…"}
+    messages = [
+        {"role": "system", "content": OUTLINE_PROMPT},
+        {"role": "user", "content": f"研究主题：{topic}\n\n【本地文献片段】\n{context}\n\n"
+                                    f"【允许引用的文献列表】\n{ref_text}"},
+    ]
+    full = ""
+    async for tok in llm.stream_chat(messages, temperature=0.35):
+        full += tok
+        yield {"type": "token", "text": tok}
+
+    valid = {i for i in range(1, len(papers) + 1)}
+    cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
+    invalid = sorted(cited - valid)
+    yield {
+        "type": "refs",
+        "refs": [{"index": i, "title": p.get("title"), "authors": p.get("authors"),
+                  "year": p.get("year"), "filename": p.get("filename"), "id": p.get("id")}
+                 for i, p in enumerate(papers, start=1)],
+        "citations": sorted(cited),
+        "invalid": invalid,
+    }
+    yield {"type": "done"}
+
+
+DIAGRAM_PROMPTS = {
+    "mermaid": "生成 Mermaid 流程图（graph TD 或 flowchart LR）。只输出 mermaid 代码，不要解释，节点文字使用中文。",
+    "graphviz": "生成 Graphviz DOT 代码。只输出 dot 代码，节点文字使用中文，包含 rankdir 与节点样式。",
+    "tikz": "生成 LaTeX TikZ 代码（使用 tikzpicture、node、draw、arrow），可直接放入论文。只输出代码。",
+    "matplotlib": "生成 Python matplotlib 绘图脚本，演示该架构/流程的示意结构（可用框与箭头），包含中文注释。只输出代码。",
+}
+
+
+async def diagram(kind: str, description: str) -> dict:
+    kind = kind if kind in DIAGRAM_PROMPTS else "mermaid"
+    code = await llm.chat([
+        {"role": "system", "content": DIAGRAM_PROMPTS[kind]},
+        {"role": "user", "content": f"研究对象：{description}"},
+    ], temperature=0.2, max_tokens=1200)
+    code = _strip_fence(code)
+    return {"kind": kind, "code": code, "description": description}
+
+
+def _strip_fence(text: str) -> str:
+    m = re.search(r"```[a-zA-Z]*\n([\s\S]*?)```", text)
+    return (m.group(1) if m else text).strip()
+
+
+# ------------------------------------------------------------------ CSV 可视化
+def profile_csv(data: bytes) -> dict:
+    df = pd.read_csv(io.BytesIO(data))
+    if df.empty:
+        raise ValueError("CSV 没有数据行")
+    df = df.dropna(how="all")
+    numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    return {
+        "columns": [{"name": str(c), "dtype": str(df[c].dtype),
+                     "missing": int(df[c].isna().sum()),
+                     "numeric": c in numeric} for c in df.columns],
+        "rows": int(len(df)),
+        "numeric_columns": [str(c) for c in numeric],
+        "preview": json.loads(df.head(8).to_json(orient="records", force_ascii=False)),
+        "describe": json.loads(df[numeric].describe().to_json(force_ascii=False)) if numeric else {},
+        "raw": df,
+    }
+
+
+def chart_option(prof: dict, chart_type: str, x: str | None, y: list[str]) -> dict:
+    df: pd.DataFrame = prof["raw"]
+    chart_type = chart_type if chart_type in ("line", "bar", "area", "scatter", "pie", "radar") else "line"
+    numeric = prof["numeric_columns"]
+    if not y:
+        y = numeric[:1]
+    if x is None:
+        x = next((str(c) for c in df.columns if str(c) not in y), str(df.columns[0]))
+
+    labels = [str(v) for v in df[x].tolist()]
+    colors = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#b91c1c", "#65a30d"]
+
+    if chart_type == "pie":
+        value_col = y[0]
+        return {
+            "tooltip": {"trigger": "item"},
+            "legend": {"bottom": 0},
+            "series": [{
+                "type": "pie", "radius": ["38%", "68%"],
+                "itemStyle": {"borderRadius": 4, "borderColor": "#fff", "borderWidth": 1},
+                "label": {"formatter": "{b}\n{d}%"},
+                "data": [{"name": labels[i], "value": float(df[value_col].iloc[i])}
+                         for i in range(len(df))],
+            }],
+        }
+
+    if chart_type == "radar":
+        cols = y[:6] or numeric[:6]
+        max_vals = {c: float(df[c].max()) for c in cols}
+        return {
+            "tooltip": {},
+            "legend": {"bottom": 0},
+            "radar": {"indicator": [{"name": c, "max": max_vals[c] * 1.1 or 1} for c in cols]},
+            "series": [{
+                "type": "radar",
+                "data": [{
+                    "name": labels[i],
+                    "value": [float(df[c].iloc[i]) for c in cols],
+                } for i in range(min(len(df), 8))],
+            }],
+        }
+
+    series = []
+    for i, col in enumerate(y[:5]):
+        if chart_type == "scatter":
+            item = {"type": "scatter", "name": col, "symbolSize": 9,
+                    "data": [[float(a), float(b)] for a, b in zip(df[x], df[col])],
+                    "itemStyle": {"color": colors[i % len(colors)]}}
+            x_axis = {"type": "value", "name": x}
+        else:
+            item = {"type": "line" if chart_type in ("line", "area") else "bar", "name": col,
+                    "data": [None if pd.isna(v) else float(v) for v in df[col]],
+                    "smooth": chart_type != "bar",
+                    "itemStyle": {"color": colors[i % len(colors)]},
+                    "lineStyle": {"width": 2.4}}
+            if chart_type == "area":
+                item["areaStyle"] = {"opacity": 0.18}
+            x_axis = {"type": "category", "data": labels, "boundaryGap": chart_type == "bar"}
+        series.append(item)
+
+    return {
+        "tooltip": {"trigger": "axis"},
+        "legend": {"bottom": 0, "type": "scroll"},
+        "grid": {"left": 48, "right": 24, "top": 32, "bottom": 56},
+        "xAxis": x_axis,
+        "yAxis": {"type": "value", "splitLine": {"lineStyle": {"color": "#eef2f7"}}},
+        "series": series,
+    }
+
+
+async def caption(prof: dict, chart_type: str, x: str, y: list[str]) -> str:
+    df: pd.DataFrame = prof["raw"]
+    stats = {}
+    for col in y[:5]:
+        s = pd.to_numeric(df[col], errors="coerce").dropna()
+        if len(s):
+            stats[col] = {"min": round(float(s.min()), 3), "max": round(float(s.max()), 3),
+                          "mean": round(float(s.mean()), 3),
+                          "trend": round(float(s.iloc[-1] - s.iloc[0]), 3)}
+    prompt = (
+        "你是学术论文作者。根据统计结果，为该数据图写一条符合学术规范的英文 Figure Caption（30-50 词），"
+        "并附一句中文结论。只输出两行：第一行以 Figure 1. 开头，第二行以“结论：”开头。"
+        "trend 字段的定义是“末值减首值”：正值表示上升，负值表示下降，请据此描述趋势。不得编造统计量。\n"
+        f"图表类型：{chart_type}；横轴：{x}；纵轴：{', '.join(y)}；样本数：{len(df)}\n"
+        f"统计：{json.dumps(stats, ensure_ascii=False)}"
+    )
+    return await llm.chat([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=200)
+
+
+def matplotlib_code(chart_type: str, x: str, y: list[str], title: str = "Figure 1") -> str:
+    cols = ", ".join(repr(c) for c in y[:5])
+    plot = f"plt.plot(df[{x!r}], df[c], marker='o', label=c)" if chart_type in ("line", "area") \
+        else f"plt.bar(df[{x!r}], df[c], label=c)"
+    return f'''# 自动生成的复现脚本（ScholarAgent）
+import pandas as pd
+import matplotlib.pyplot as plt
+
+df = pd.read_csv("your_data.csv")
+plt.figure(figsize=(7, 4.2), dpi=200)
+for c in [{cols}]:
+    {plot}
+plt.xlabel({x!r})
+plt.ylabel("Value")
+plt.title("{title}")
+plt.legend(frameon=False)
+plt.tight_layout()
+plt.savefig("figure1.png", bbox_inches="tight")
+'''
