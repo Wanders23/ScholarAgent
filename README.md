@@ -1,0 +1,291 @@
+# ScholarAgent · 意图驱动的全流程科研助手 Agent
+
+> 全国高校 AI 大模型挑战赛参赛作品（省赛作品重构升级版）
+> 面向「智领科研 · 意图驱动」赛题：从文献解析、抗幻觉问答、双语精读、自动追踪、引用图谱到学术写作的完整闭环。
+
+---
+
+## 一、赛题评分点对照
+
+| 赛题要求 | 本项目实现 | 代码位置 |
+| --- | --- | --- |
+| 多模态细粒度文档解析 | 元数据 / 标题树 / 章节 / 表格 / 参考文献 / 扫描件检测 / 三级 OCR 降级 | `server/parsing/pdf_parser.py`、`ocr.py` |
+| 语义级去重与版本管理 | SimHash 指纹 + 标题相似 + 摘要向量三重判定；v1/v7 版本差异对照与保留策略 | `server/parsing/dedup.py` |
+| 抗幻觉 RAG 与溯源 | Dense + BM25 双路召回、RRF 融合、可选 LLM 精排、`[S#]` 句级引用、数值校验 | `server/rag/` |
+| 多文推理与演进对比 | 跨文献检索配额、对比表格提示词、图谱驱动的综述生成 | `server/rag/`、`server/graph/analysis.py` |
+| 自主工具调用与闭环 | Function Calling 工具集（检索 / arXiv / 入库 / 图谱 / 翻译）+ 规划器 | `server/agent/` |
+| arXiv 检索 / 追踪 / 推荐 | 官方 Atom API、按语义中心推荐、开源复现性加权、反馈调权 | `server/external/arxiv_client.py` |
+| 真实引用图谱挖掘 | 参考文献解析 → 库内标题匹配 → PageRank / 介数 / 社区 / 时间线 | `server/graph/` |
+| Future Work 去重 | 未来方向抽取 → 语义聚类去重 → 比对后续论文判定是否已解决 | `server/graph/analysis.py` |
+| 学术写作 Copilot | 仅允许库内真实引用的论文框架、Mermaid / Graphviz / TikZ / Matplotlib 脚本 | `server/writing/copilot.py` |
+| CSV 数据可视化 | 自动类型推断 → ECharts 交互图 → 学术图注 → 可复现脚本 | `server/writing/copilot.py` |
+| 前后端解耦 + 流式渲染 | FastAPI（REST + SSE） + 自研 Web 前端，全部生成过程 Token 级流式 | `server/main.py`、`web/` |
+| 工程规范 | 分层模块、类型标注、SQLite 持久化、Docker、`.env`、冒烟测试 | 全仓库 |
+
+---
+
+## 二、系统架构
+
+```mermaid
+flowchart LR
+  U[浏览器 · 自研 Web 前端] -->|REST / SSE| API[FastAPI 接口层]
+  API --> AG[Agent 规划器]
+  API --> LIB[文献入库服务]
+  API --> GR[引用图谱分析]
+  API --> WR[写作 / 可视化 Copilot]
+  AG --> T[工具集 Function Calling]
+  T --> RAG
+  LIB --> P[PDF 细粒度解析 + OCR]
+  LIB --> D[语义去重 / 版本策略]
+  LIB --> IDX[Chroma 向量库 + BM25]
+  RAG --> IDX
+  RAG --> LLM[OpenAI 兼容模型层]
+  GR --> LLM
+  WR --> LLM
+  IDX --> DB[(SQLite 元数据 / 分块 / 引用)]
+  API --> DB
+  LLM --> O[Ollama 本地]
+  LLM --> C[DeepSeek 等云端]
+```
+
+**分层原则**：解析、检索、图谱、写作四个领域层不直接依赖 Web 框架；模型访问统一收敛到 `server/llm.py`，通过 `.env` 切换 Ollama / 任意 OpenAI 兼容接口，业务代码零改动。
+
+---
+
+## 三、核心设计
+
+### 1. Agent：规划（非流式）+ 终答（流式）两段式
+
+- 规划阶段使用原生 Function Calling，模型自主决定是否调用 `search_library`、`arxiv_search`、`arxiv_add`、`citation_graph`、`translate`；
+- 每次工具调用都通过 SSE 推送 `thinking / tool_call / tool_result` 事件，前端渲染可展开的“思考链”；
+- 终答阶段复用同一上下文做 Token 流式输出，并挂载与普通 RAG 一致的引用与数值校验；
+- 模型不支持工具调用时自动降级为标准抗幻觉 RAG，保证可用性。
+
+### 2. 抗幻觉：检索融合 + 双重校验
+
+```
+query ─┬─ Dense(Chroma, cosine) ─┐
+       └─ Sparse(BM25, 中英分词) ─┴─ RRF 融合 ─ 单篇配额 ─ [可选 LLM 精排] ─ Top-K
+```
+- 回答只允许使用 `[S#]` 片段，越界引用会被标记；
+- 数字校验：回答中未在原文出现的数值会触发告警，避免“看起来很合理”的虚构指标；
+- 置信度由检索相似度、引用覆盖率与融合分共同给出。
+
+### 3. 真实引用图谱，而不是“假连线”
+
+1. 解析每篇 PDF 的 References 区，抽取条目、标题、年份、arXiv 号；
+2. 与库内论文按 arXiv 编号 → 标题包含 → 模糊相似度三级匹配；
+3. 以 `citing → cited` 建图，计算 PageRank（基石论文）、介数中心性（桥梁）、贪心模块度社区、年份时间线；
+4. 库内无互引时，退化为“摘要向量语义亲缘”虚线边，并在图例中明确标注，绝不伪装成引用。
+
+### 4. 语义去重与版本演进
+
+- SimHash 64 位正文指纹 + 标题相似度 + 摘要向量余弦，阈值分级为“重复 / 版本 / 相关”；
+- 同一 arXiv 论文的不同版本自动识别先后，给出「保留新版 / 保留原版 / 都保留」策略；
+- 提供结构化版本差异（页数、章节增删、摘要相似度、参考文献增量）与 AI 修订解读。
+
+### 5. 扫描件与长文档
+
+- 按“平均每页字符数”识别扫描件；OCR 采用 Tesseract → 视觉大模型 → 明确失败标记三级策略，绝不伪造文本；
+- 500+ 页长文档：解析与向量化在后台任务执行，前端轮询状态；表格抽取在超长文档自动限量，避免卡死；
+- 阅读器只渲染当前页，双语模式按可视区懒加载翻译，控制内存与首屏时间。
+
+### 6. 双向无损跳转
+
+- PDF.js 文本层中识别 `[n]` 引用标记并高亮，点击即定位右侧 References 条目；
+- 点击 References 条目，反查正文中首次出现位置并跳页闪烁标记；
+- 目录、页码、缩放、适宽、划词翻译与整页翻译均在同一阅读上下文中完成。
+
+---
+
+## 四、快速开始
+
+### 1. 环境
+
+- Python 3.11+（推荐 3.12 / 3.13）
+- 本地模型：Ollama，至少准备对话模型与向量模型
+
+```bash
+ollama pull qwen2.5:7b
+ollama pull nomic-embed-text
+# 可选：扫描件视觉 OCR
+ollama pull qwen2.5vl:7b
+```
+
+### 2. 安装与启动
+
+```bash
+cd chuizhi-cup
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
+
+pip install -r requirements.txt
+copy .env.example .env        # Windows
+# cp .env.example .env        # macOS / Linux
+
+python app.py                 # http://localhost:8000
+```
+
+> 若 8000 端口已被其他程序占用，启动时会自动切换到 8010 并打印实际地址；也可显式设置 `PORT`。
+> 生产部署建议：`uvicorn server.main:app --host 0.0.0.0 --port 8000`。
+
+### 3. 切换到云端模型（公网演示推荐）
+
+编辑 `.env`：
+
+```ini
+LLM_PROVIDER=openai
+OPENAI_BASE_URL=https://api.deepseek.com/v1
+OPENAI_API_KEY=sk-你的密钥
+OPENAI_MODEL=deepseek-chat
+OPENAI_EMBED_MODEL=text-embedding-3-small
+```
+
+DeepSeek / 通义 / vLLM / OneAPI 等任何 OpenAI 兼容服务均可，重启即生效。
+注意：切换向量模型会使用新的 Chroma 集合，需对已有文献「重建索引」。
+
+---
+
+## 五、Docker 部署
+
+```bash
+# 仅应用（模型用宿主机 Ollama）
+docker build -t scholar-agent .
+docker run -p 8000:8000 --env-file .env -v %cd%/data:/app/data scholar-agent
+
+# 应用 + Ollama 一键编排
+docker compose up -d --build
+docker exec -it scholar-ollama ollama pull qwen2.5:7b
+docker exec -it scholar-ollama ollama pull nomic-embed-text
+```
+
+`docker-compose.yml` 会把 `OLLAMA_BASE_URL` 指向容器内的 `ollama` 服务；若 `.env` 中显式写了该变量，会覆盖 compose 的设置，请按需删除。
+
+---
+
+## 六、配置项（`.env`）
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `LLM_PROVIDER` | `ollama` / `openai` | `ollama` |
+| `LLM_MODEL` | 本地对话模型 | `qwen2.5:7b` |
+| `EMBED_MODEL` | 本地向量模型 | `nomic-embed-text` |
+| `TOP_K` | 检索片段数 | `6` |
+| `RERANK` | `off` / `llm` 精排 | `off` |
+| `MAX_AGENT_STEPS` | Agent 最大工具轮数 | `4` |
+| `OCR_ENABLED` | 扫描件 OCR 开关 | `true` |
+| `VISION_MODEL` | 视觉 OCR 模型 | 空 |
+| `ARXIV_API_URL` | arXiv API | 官方地址 |
+
+完整模板见 [.env.example](.env.example)。任何密钥都不写入代码或仓库。
+
+---
+
+## 七、接口一览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/library/upload` | 批量上传 PDF，后台解析 |
+| GET | `/api/papers` | 文献列表与库统计 |
+| GET | `/api/papers/{id}` | 详情（目录 / 章节 / 表格 / 引用 / 去重结论） |
+| GET | `/api/papers/{id}/file` | 原始 PDF（供 PDF.js） |
+| GET | `/api/papers/{id}/pages/{n}.png` | 页面渲染 |
+| GET | `/api/papers/{id}/diff/{other}` | 版本差异 |
+| POST | `/api/rag/answer` | 抗幻觉问答（SSE） |
+| POST | `/api/agent/stream` | Agent 规划与工具调用（SSE） |
+| POST | `/api/translate/stream` | 划词 / 段落翻译（SSE） |
+| POST | `/api/translate/page` | 整页翻译 |
+| GET | `/api/graph` | 引用图谱指标 |
+| POST | `/api/graph/survey` | 领域综述（SSE） |
+| POST | `/api/graph/future` | Future Work 去重挖掘（SSE） |
+| POST | `/api/writing/outline` | 论文框架（SSE） |
+| POST | `/api/writing/diagram` | Mermaid / DOT / TikZ / Matplotlib |
+| POST | `/api/viz/upload` | CSV 解析 |
+| POST | `/api/viz/chart` | 生成 ECharts 配置与复现脚本 |
+| POST | `/api/viz/caption` | 学术图注 |
+| POST | `/api/arxiv/search` | arXiv 检索 |
+| POST | `/api/arxiv/ingest` | 下载并入库 |
+| GET | `/api/arxiv/recommend` | 个性化推荐 |
+| GET | `/api/health` | 模型 / 索引 / 库健康状态 |
+
+---
+
+## 八、测试
+
+```bash
+python tests/test_pipeline.py
+```
+
+离线覆盖：PDF 结构与参考文献抽取、SimHash 相似度、BM25 命中、引用越界与数值校验、SQLite 落库。无需模型与网络，16 项断言全部通过。
+
+联调建议：
+
+1. `curl http://localhost:8000/api/health` 确认模型与索引在线；
+2. 上传同一论文的 v1 / v7 两个版本，观察去重策略与差异对照；
+3. 提问 “训练使用了多少块 GPU？型号是什么？”，检查 `[S#]` 溯源与数值校验徽章；
+4. 打开图谱，生成综述并挖掘 Future Work；
+5. 用任意 CSV（如 `epoch,accuracy,loss`）生成图表与图注。
+
+---
+
+## 九、目录结构
+
+```
+chuizhi-cup/
+├── app.py                     # 启动入口
+├── server/
+│   ├── main.py                # FastAPI 路由（REST + SSE）
+│   ├── config.py              # .env 配置与双模型后端解析
+│   ├── llm.py                 # 对话 / 流式 / 向量 / 视觉 OCR
+│   ├── db.py                  # SQLite 持久层
+│   ├── library.py             # 入库编排与版本策略
+│   ├── sse.py                 # SSE 封装
+│   ├── parsing/               # PDF 解析、OCR、语义去重
+│   ├── rag/                   # 分块、双索引、融合检索、抗幻觉
+│   ├── agent/                 # 工具集与规划器
+│   ├── graph/                 # 引用抽取与图论分析
+│   ├── writing/               # 框架 / 图表脚本 / CSV 可视化
+│   └── external/              # arXiv 检索、下载、推荐
+├── web/                       # 自研前端（HTML/CSS/JS + 本地 vendor）
+├── tests/test_pipeline.py     # 离线冒烟测试
+├── data/                      # 运行时数据（gitignore）
+├── requirements.txt
+├── Dockerfile / docker-compose.yml
+└── .env.example
+```
+
+---
+
+## 十、从省赛版本到国赛版本
+
+| 维度 | 省赛版本（v1） | 国赛版本（v2） |
+| --- | --- | --- |
+| 形态 | 单文件 267 行 Streamlit | FastAPI + 自研 Web，前后端解耦 |
+| Agent | 单次 LLM 调用 | 规划器 + 6 个 Function Calling 工具 + 思考链可视化 |
+| 检索 | 仅 Chroma Top-K | Dense + BM25 + RRF + 可选精排 + 单篇配额 |
+| 图谱 | 全连接后算 PageRank（伪引用） | 解析真实 References 并匹配库内论文 |
+| 去重 | 无 | SimHash + 向量 + 版本差异 |
+| 解析 | 仅纯文本 | 标题树 / 表格 / 参考文献 / 扫描件 / OCR 降级 |
+| 翻译 | 无联动 | 整页 + 划词 + 双语懒加载 + 引用双向跳转 |
+| 写作 | 无 | 零编造引用框架 + 四种架构图脚本 |
+| 数据 | 无 | CSV → 交互图 → 图注 → 复现脚本 |
+| 工程 | 无 Docker / 无测试 / 无模块 | Docker、`.env`、SSE 协议、16 项冒烟测试 |
+
+---
+
+## 十一、已知限制
+
+- 公式以 PDF 原生渲染与 OCR 文本保留，未做 LaTeX 结构化还原；
+- 表格抽取基于 PyMuPDF 版面检测，超长文档仅扫描前 30 页；
+- 标题 / 作者启发式抽取对特殊排版（双栏、竖排）可能需要人工校正；
+- 扫描件 OCR 需要本机 Tesseract 或配置 `VISION_MODEL`，未配置时会明确标注而不是伪造正文；
+- 引用图谱的完整性取决于 PDF 参考文献区可解析程度，未匹配条目会保留原始文本供人工确认。
+
+---
+
+## 十二、演示
+
+5–8 分钟演示流程与讲解词见 [`演示脚本.txt`](演示脚本.txt)。
