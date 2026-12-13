@@ -84,12 +84,13 @@ async def ingest(arxiv_id: str) -> dict:
     pid = result.get("id") or (result.get("paper") or {}).get("id")
     if pid and entry:
         paper = db.get_paper(pid) or {}
+        # arXiv 元数据比 PDF 首页文本可靠：PDF 常带版权/许可水印，容易被误判成标题与作者
         db.update_paper(
             pid,
             arxiv_id=paper.get("arxiv_id") or entry["arxiv_id"],
-            title=paper.get("title") or entry["title"],
-            authors=paper.get("authors") or ", ".join(entry["authors"][:6]),
-            year=paper.get("year") or (entry.get("published") or "")[:4],
+            title=entry.get("title") or paper.get("title"),
+            authors=", ".join((entry.get("authors") or [])[:6]) or paper.get("authors"),
+            year=(entry.get("published") or "")[:4] or paper.get("year"),
             venue=paper.get("venue") or "arXiv preprint",
         )
     paper = db.get_paper(pid) if pid else None

@@ -17,6 +17,7 @@ from openai import AsyncOpenAI
 from .config import settings
 
 _client: AsyncOpenAI | None = None
+_embed_client: AsyncOpenAI | None = None
 _health: tuple[float, bool, str] | None = None
 
 EMBED_BATCH = 32
@@ -32,6 +33,19 @@ def client() -> AsyncOpenAI:
             max_retries=1,
         )
     return _client
+
+
+def embed_client() -> AsyncOpenAI:
+    """向量客户端独立配置：支持“对话走 DeepSeek、向量走本地 Ollama”。"""
+    global _embed_client
+    if _embed_client is None:
+        _embed_client = AsyncOpenAI(
+            base_url=settings.embed_base_url,
+            api_key=settings.embed_api_key or "none",
+            timeout=httpx.Timeout(300.0, connect=10.0),
+            max_retries=1,
+        )
+    return _embed_client
 
 
 # ------------------------------------------------------------------ 对话
@@ -113,12 +127,12 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
 
 async def _embed_batch(batch: list[str]) -> list[list[float]]:
     try:
-        resp = await client().embeddings.create(model=settings.embed_name, input=batch)
+        resp = await embed_client().embeddings.create(model=settings.embed_name, input=batch)
         ordered = sorted(resp.data, key=lambda d: d.index)
         return [list(d.embedding) for d in ordered]
     except Exception:
         # Ollama 兜底：走原生 /api/embed 接口
-        if settings.llm_provider != "ollama":
+        if settings.embed_provider != "ollama":
             raise
         url = settings.ollama_base_url.rstrip("/") + "/api/embed"
         async with httpx.AsyncClient(timeout=300) as hc:

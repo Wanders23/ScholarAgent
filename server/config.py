@@ -34,10 +34,14 @@ class Settings(BaseSettings):
 
     # ---------- 模型 ----------
     llm_provider: Literal["ollama", "openai"] = "ollama"
+    # 向量后端与对话后端解耦：DeepSeek 不提供 Embedding，可保持 embed_provider=ollama
+    embed_provider: Literal["ollama", "openai"] = "ollama"
     ollama_base_url: str = "http://localhost:11434"
     llm_model: str = "qwen2.5:7b"
     embed_model: str = "nomic-embed-text"
     openai_base_url: str = "https://api.deepseek.com/v1"
+    # DeepSeek 专用变量名：避免系统里其他工具残留的 OPENAI_API_KEY 覆盖本项目密钥
+    deepseek_api_key: str = ""
     openai_api_key: str = ""
     openai_model: str = "deepseek-chat"
     openai_embed_model: str = "text-embedding-3-small"
@@ -97,16 +101,31 @@ class Settings(BaseSettings):
         return self.openai_base_url.rstrip("/")
 
     @property
+    def cloud_api_key(self) -> str:
+        """云端密钥：优先 DEEPSEEK_API_KEY，其次通用 OPENAI_API_KEY。"""
+        return self.deepseek_api_key or self.openai_api_key
+
+    @property
     def llm_api_key(self) -> str:
-        return "ollama" if self.llm_provider == "ollama" else self.openai_api_key
+        return "ollama" if self.llm_provider == "ollama" else self.cloud_api_key
 
     @property
     def llm_name(self) -> str:
         return self.llm_model if self.llm_provider == "ollama" else self.openai_model
 
     @property
+    def embed_base_url(self) -> str:
+        if self.embed_provider == "ollama":
+            return self.ollama_base_url.rstrip("/") + "/v1"
+        return self.openai_base_url.rstrip("/")
+
+    @property
+    def embed_api_key(self) -> str:
+        return "ollama" if self.embed_provider == "ollama" else self.cloud_api_key
+
+    @property
     def embed_name(self) -> str:
-        return self.embed_model if self.llm_provider == "ollama" else self.openai_embed_model
+        return self.embed_model if self.embed_provider == "ollama" else self.openai_embed_model
 
     def public_dict(self) -> dict:
         """给前端的非敏感配置。"""
@@ -114,6 +133,7 @@ class Settings(BaseSettings):
             "app_name": self.app_name,
             "provider": self.llm_provider,
             "llm": self.llm_name,
+            "embed_provider": self.embed_provider,
             "embed": self.embed_name,
             "rerank": self.rerank,
             "top_k": self.top_k,
