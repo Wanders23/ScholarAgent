@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScholarAgent · 意图驱动的全流程科研助手</title>
+<link rel="stylesheet" href="/assets/app.css?v=20261213a">
+<script src="/vendor/pdf.min.js"></script>
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/echarts.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <!-- ==================== 侧边栏：文献库 ==================== -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">SA</div>
+      <div>
+        <h1>ScholarAgent</h1>
+        <p>AI4S 全流程科研助手 Agent</p>
+      </div>
+    </div>
+
+    <div class="dropzone" id="dropzone">
+      <input type="file" id="fileInput" accept="application/pdf" multiple hidden>
+      <div class="drop-icon">⇪</div>
+      <div class="drop-text">拖拽 PDF 至此，或 <button class="link" id="pickFiles">选择文件</button></div>
+      <div class="hint">批量上传 · 扫描件 · 500+ 页长文档</div>
+    </div>
+
+    <div class="lib-head">
+      <span>文献库</span>
+      <span class="chip" id="libCount">0</span>
+    </div>
+    <div class="paper-list" id="paperList">
+      <div class="empty-mini">尚未上传文献</div>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="status-line" id="modelStatus"><span class="dot"></span>检测模型服务…</div>
+      <div class="stats-line" id="libStats"></div>
+    </div>
+  </aside>
+
+  <!-- ==================== 主区域 ==================== -->
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h2 id="viewTitle">阅读</h2>
+        <p id="viewSub">选择左侧文献，开始结构化阅读</p>
+      </div>
+      <nav class="tabs" id="navTabs">
+        <button data-view="reader" class="active">阅读</button>
+        <button data-view="chat">问答</button>
+        <button data-view="graph">图谱</button>
+        <button data-view="writing">写作</button>
+        <button data-view="viz">数据</button>
+      </nav>
+      <div class="topbar-actions">
+        <span class="pill" id="healthPill">模型检测中</span>
+        <button class="ghost" id="recommendBtn">arXiv 推荐</button>
+      </div>
+    </header>
+
+    <div class="views">
+      <!-- ---------------- 阅读 ---------------- -->
+      <section class="view active" id="view-reader">
+        <div class="reader-empty" id="readerEmpty">
+          <div class="empty-art">📖</div>
+          <h3>选择一篇文献开始阅读</h3>
+          <p>系统会自动提取标题树、参考文献与扫描件状态；支持双语对照与引用双向跳转。</p>
+        </div>
+
+        <div class="reader-body hidden" id="readerBody">
+          <div class="reader-toolbar">
+            <div class="paper-meta">
+              <strong id="readerTitle">—</strong>
+              <span id="readerSub"></span>
+            </div>
+            <div class="tb-group">
+              <button id="prevPage" title="上一页">‹</button>
+              <input id="pageInput" type="number" min="1" value="1">
+              <span class="page-total" id="pageTotal">/ 1</span>
+              <button id="nextPage" title="下一页">›</button>
+            </div>
+            <div class="tb-group">
+              <button id="zoomOut">−</button>
+              <span class="zoom-label" id="zoomLabel">100%</span>
+              <button id="zoomIn">＋</button>
+              <button id="fitWidth" class="ghost-sm">适宽</button>
+            </div>
+            <div class="tb-group">
+              <button id="dualToggle" class="ghost-sm">双语对照</button>
+              <button id="refsToggle" class="ghost-sm">参考文献</button>
+            </div>
+          </div>
+
+          <div class="reader-panes" id="readerPanes">
+            <div class="pdf-pane">
+              <div class="pdf-scroll" id="pdfScroll">
+                <div class="pdf-page-wrap" id="pdfPageWrap">
+                  <canvas id="pdfCanvas"></canvas>
+                  <div class="textLayer" id="textLayer"></div>
+                </div>
+              </div>
+              <div class="page-rail" id="pageRail"><span></span></div>
+            </div>
+
+            <aside class="side-pane">
+              <div class="side-tabs">
+                <button data-tab="toc" class="active">目录</button>
+                <button data-tab="translate">翻译</button>
+                <button data-tab="refs">参考文献</button>
+                <button data-tab="meta">元数据</button>
+              </div>
+              <div class="side-body" id="sideToc"></div>
+              <div class="side-body hidden" id="sideTranslate">
+                <div class="tr-head">
+                  <span>整页学术翻译</span>
+                  <select id="trTarget"><option value="zh">英 → 中</option><option value="en">中 → 英</option></select>
+                </div>
+                <button class="primary block" id="translatePageBtn">翻译当前页</button>
+                <div class="tr-output markdown" id="trOutput"></div>
+                <div class="hint">在 PDF 中划选文字，可进行局部翻译。</div>
+              </div>
+              <div class="side-body hidden" id="sideRefs"></div>
+              <div class="side-body hidden" id="sideMeta"></div>
+            </aside>
+          </div>
+
+          <div class="dual-panes hidden" id="dualPanes">
+            <div class="dual-col">
+              <div class="dual-head">原文版面</div>
+              <div class="dual-scroll" id="dualLeft"></div>
+            </div>
+            <div class="dual-col">
+              <div class="dual-head">中文译文 <span class="dual-status" id="dualStatus"></span></div>
+              <div class="dual-scroll" id="dualRight"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------- 问答 ---------------- -->
+      <section class="view" id="view-chat">
+        <div class="chat-wrap">
+          <div class="chat-log" id="chatLog">
+            <div class="chat-empty">
+              <h3>向文献库提问</h3>
+              <p>所有回答强制基于检索到的原文片段，并标注 [S#] 页码锚点；证据不足时会明确拒答。</p>
+              <div class="suggest" id="chatSuggest">
+                <button>对比 Transformer 与 BERT 在架构上的承袭与抛弃</button>
+                <button>训练使用了多少块 GPU？具体型号与训练时长是多少？</button>
+                <button>总结这批论文的技术演进脉络</button>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <textarea id="chatInput" placeholder="输入问题，Enter 发送，Shift+Enter 换行…"></textarea>
+            <div class="composer-bar">
+              <label class="switch"><input type="checkbox" id="agentMode" checked><span>Agent 模式（工具调用）</span></label>
+              <select id="scopeSelect"><option value="">全部文献</option></select>
+              <span class="hint" id="chatHint">混合检索 Dense + BM25</span>
+              <button class="primary" id="sendBtn">发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------- 图谱 ---------------- -->
+      <section class="view" id="view-graph">
+        <div class="graph-layout">
+          <div class="graph-main card">
+            <div class="card-head">
+              <h3>局域引用图谱</h3>
+              <div class="card-actions">
+                <span class="chip" id="graphChip">0 节点</span>
+                <button class="ghost-sm" id="graphRefresh">重新计算</button>
+              </div>
+            </div>
+            <div class="graph-chart" id="graphChart"></div>
+            <div class="graph-legend" id="graphLegend"></div>
+          </div>
+          <aside class="graph-side">
+            <div class="card">
+              <h3>图谱统计</h3>
+              <div class="stat-grid" id="graphStats"></div>
+            </div>
+            <div class="card">
+              <h3>基石论文 · PageRank</h3>
+              <div id="rankList" class="rank-list"></div>
+            </div>
+            <div class="card">
+              <h3>时间线</h3>
+              <div id="timeline" class="timeline"></div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="insight-row">
+          <div class="card">
+            <div class="card-head"><h3>领域演进综述</h3><button class="ghost-sm" id="surveyBtn">生成综述</button></div>
+            <div id="surveyOut" class="markdown insight-box">点击「生成综述」，模型将结合图谱结构与摘要撰写领域脉络。</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Future Work 去重挖掘</h3><button class="ghost-sm" id="futureBtn">开始挖掘</button></div>
+            <div id="futureOut" class="insight-box">自动抽取各论文未来方向，并比对后续论文判断是否已被解决。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------- 写作 ---------------- -->
+      <section class="view" id="view-writing">
+        <div class="writing-grid">
+          <div class="card">
+            <div class="card-head">
+              <h3>论文框架 · 零编造引用</h3>
+              <span class="chip" id="outlineChip">待生成</span>
+            </div>
+            <textarea id="topicInput" placeholder="研究主题，例如：基于 Agent 的长文档跨章节一致性检验"></textarea>
+            <button class="primary" id="outlineBtn">生成论文框架</button>
+            <div class="markdown outline-out" id="outlineOut">
+              框架中的引用编号只允许来自右侧“引用候选”，生成后会自动做越界校验。
+            </div>
+          </div>
+          <aside class="side-stack">
+            <div class="card">
+              <div class="card-head"><h3>引用候选</h3><span class="chip" id="refCheck">—</span></div>
+              <div class="ref-list" id="outlineRefs"><div class="empty-mini">文献库为空</div></div>
+            </div>
+            <div class="card">
+              <h3>架构图脚本生成</h3>
+              <input id="diagramDesc" placeholder="描述架构，例如：Agent 规划器 + 混合检索 + 校验护栏">
+              <div class="inline">
+                <select id="diagramKind">
+                  <option value="mermaid">Mermaid</option>
+                  <option value="graphviz">Graphviz DOT</option>
+                  <option value="tikz">LaTeX TikZ</option>
+                  <option value="matplotlib">Matplotlib</option>
+                </select>
+                <button class="primary" id="diagramBtn">生成</button>
+              </div>
+              <pre class="code-block hidden" id="diagramCode"></pre>
+              <div class="diagram-preview" id="mermaidPreview"></div>
+              <div class="inline hidden" id="diagramActions">
+                <button class="ghost-sm" id="copyDiagram">复制代码</button>
+                <button class="ghost-sm" id="downloadDiagram">下载脚本</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ---------------- 数据可视化 ---------------- -->
+      <section class="view" id="view-viz">
+        <div class="viz-grid">
+          <div class="card">
+            <div class="card-head">
+              <h3>CSV 数据 → 学术图表</h3>
+              <label class="pill-btn">
+                上传 CSV<input type="file" id="csvInput" accept=".csv" hidden>
+              </label>
+            </div>
+            <div class="viz-controls" id="vizControls"></div>
+            <div class="viz-chart" id="vizChart"><div class="empty-mini">上传 CSV 后自动生成可交互图表</div></div>
+          </div>
+          <aside class="side-stack">
+            <div class="card">
+              <div class="card-head"><h3>Figure Caption</h3><button class="ghost-sm" id="captionBtn">生成图注</button></div>
+              <div class="caption-out" id="captionOut">上传数据后，自动提炼符合学术规范的英文图注与中文结论。</div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h3>复现脚本</h3><button class="ghost-sm" id="copyCode">复制</button></div>
+              <pre class="code-block" id="vizCode"># 上传 CSV 后生成 matplotlib 复现脚本</pre>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 浮层 -->
+<div class="toast-wrap" id="toastWrap"></div>
+<div class="modal hidden" id="modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="modalTitle">详情</h3>
+      <button class="modal-close" id="modalClose">✕</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+<div class="float-btn hidden" id="floatTranslate">翻译选中</div>
+
+<script src="/vendor/mermaid.min.js"></script>
+<script src="/assets/app.js?v=20261213a"></script>
+<script src="/assets/reader.js?v=20261213a"></script>
+<script src="/assets/views.js?v=20261213a"></script>
+</body>
+</html>

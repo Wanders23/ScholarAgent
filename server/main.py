@@ -1,0 +1,409 @@
+"""FastAPI 应用：REST + SSE 接口层，前端静态资源托管。
+
+接口分组：
+  /api/library    文献上传与解析
+  /api/papers     文献详情 / 页面渲染 / 引用 / 版本差异
+  /api/rag        混合检索与抗幻觉问答
+  /api/agent      Agent 规划与工具调用
+  /api/graph      引用图谱 / 综述 / Future Work
+  /api/writing    论文框架 / 架构图
+  /api/viz        CSV 数据可视化
+  /api/arxiv      arXiv 检索 / 入库 / 推荐
+"""
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import db, library, llm
+from .agent import planner
+from .config import settings
+from .external import arxiv_client
+from .graph import analysis
+from .parsing import dedup, pdf_parser
+from .rag import answer, hybrid, index
+from .sse import sse_response
+from .writing import copilot
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="ScholarAgent API", version="2.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------- 基础
+@app.get("/api/health")
+async def health():
+    return {
+        "llm": await llm.health(),
+        "index": index.health(),
+        "library": library.stats(),
+        "config": settings.public_dict(),
+    }
+
+
+@app.get("/api/config")
+async def get_config():
+    return settings.public_dict()
+
+
+# ---------------------------------------------------------------- 文献库
+@app.get("/api/papers")
+async def list_papers():
+    return {
+        "papers": [library.public_paper(p) for p in db.list_papers()],
+        "stats": library.stats(),
+    }
+
+
+@app.post("/api/library/upload")
+async def upload(files: list[UploadFile] = File(...)):
+    results: list[dict] = []
+    for f in files:
+        data = await f.read()
+        name = f.filename or "untitled.pdf"
+        if not data.startswith(b"%PDF"):
+            results.append({"filename": name, "error": "不是有效的 PDF 文件"})
+            continue
+        try:
+            res = await library.submit_upload(data, name)
+            results.append({"filename": name, **res,
+                            "paper": library.public_paper(res.get("paper")) if res.get("paper") else None})
+        except Exception as exc:  # noqa: BLE001
+            results.append({"filename": name, "error": f"{type(exc).__name__}: {exc}"})
+    return {"results": results}
+
+
+@app.get("/api/papers/{pid}")
+async def paper_detail(pid: str):
+    paper = db.get_paper(pid)
+    if not paper:
+        raise HTTPException(404, "文献不存在")
+    out = library.public_paper(paper) or {}
+    out["refs"] = db.refs_of(pid)
+    return out
+
+
+@app.get("/api/papers/{pid}/refs")
+async def paper_refs(pid: str):
+    return {"refs": db.refs_of(pid)}
+
+
+@app.delete("/api/papers/{pid}")
+async def delete_paper(pid: str):
+    library.delete_paper(pid)
+    return {"ok": True}
+
+
+@app.post("/api/papers/{pid}/reindex")
+async def reindex(pid: str):
+    return await library.reindex(pid)
+
+
+class ResolveReq(BaseModel):
+    action: str = Field(pattern="^(keep_both|keep_new|keep_existing|delete)$")
+
+
+@app.post("/api/papers/{pid}/resolve")
+async def resolve(pid: str, req: ResolveReq):
+    return await library.resolve(pid, req.action)
+
+
+@app.get("/api/papers/{pid}/file")
+async def paper_file(pid: str):
+    paper = db.get_paper(pid)
+    if not paper:
+        raise HTTPException(404, "文献不存在")
+    path = library.stored_path(paper)
+    if not path.exists():
+        raise HTTPException(404, "源文件缺失")
+    return FileResponse(path, media_type="application/pdf", filename=paper["filename"])
+
+
+@app.get("/api/papers/{pid}/pages/{page}.png")
+async def page_image(pid: str, page: int, dpr: float = 1.6):
+    paper = db.get_paper(pid)
+    if not paper:
+        raise HTTPException(404, "文献不存在")
+    try:
+        png = pdf_parser.render_page(library.stored_path(paper).read_bytes(), page, min(dpr, 3.0))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"渲染失败：{exc}") from exc
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/papers/{pid}/page-text")
+async def page_text(pid: str, page: int = 1):
+    paper = db.get_paper(pid)
+    if not paper:
+        raise HTTPException(404, "文献不存在")
+    text = pdf_parser.page_text(library.stored_path(paper).read_bytes(), page)
+    return {"page": page, "text": text}
+
+
+@app.get("/api/papers/{pid}/diff/{other}")
+async def version_diff(pid: str, other: str):
+    new, old = db.get_paper(pid), db.get_paper(other)
+    if not new or not old:
+        raise HTTPException(404, "文献不存在")
+    return dedup.diff_meta(new, old)
+
+
+@app.post("/api/papers/{pid}/diff/{other}/summary")
+async def version_diff_summary(pid: str, other: str):
+    new, old = db.get_paper(pid), db.get_paper(other)
+    if not new or not old:
+        raise HTTPException(404, "文献不存在")
+
+    async def gen():
+        yield {"type": "status", "message": "正在对比两个版本的修订差异…"}
+        from .llm import stream_chat
+        async for tok in stream_chat([{"role": "user", "content": dedup.diff_prompt(new, old)}],
+                                     temperature=0.2):
+            yield {"type": "token", "text": tok}
+        yield {"type": "done"}
+
+    return sse_response(gen())
+
+
+# ---------------------------------------------------------------- RAG
+class SearchReq(BaseModel):
+    query: str
+    k: int = 8
+    paper_id: str | None = None
+
+
+@app.post("/api/rag/search")
+async def rag_search(req: SearchReq):
+    hits = await hybrid.retrieve(req.query, k=req.k,
+                                 paper_ids=[req.paper_id] if req.paper_id else None)
+    return {"hits": [{**h, "text": h["text"][:900]} for h in hits]}
+
+
+class QAReq(BaseModel):
+    question: str
+    paper_id: str | None = None
+    k: int | None = None
+    history: list[dict] = []
+
+
+@app.post("/api/rag/answer")
+async def rag_answer(req: QAReq):
+    return sse_response(answer.answer_stream(
+        req.question, paper_ids=[req.paper_id] if req.paper_id else None,
+        history=req.history, k=req.k))
+
+
+@app.post("/api/agent/stream")
+async def agent_stream(req: QAReq):
+    return sse_response(planner.run_stream(req.question, history=req.history))
+
+
+# ---------------------------------------------------------------- 翻译
+class TranslateReq(BaseModel):
+    text: str
+    target: str = "zh"
+
+
+@app.post("/api/translate/stream")
+async def translate_stream(req: TranslateReq):
+    async def gen():
+        lang = "英文" if req.target == "en" else "中文"
+        yield {"type": "status", "message": f"学术翻译 → {lang}"}
+        async for tok in llm.stream_chat([
+            {"role": "system", "content": f"你是学术翻译专家。翻译为{lang}，保留公式、引用编号与专业术语，"
+                                          f"不要解释、不要扩写，只输出译文。"},
+            {"role": "user", "content": req.text[:5000]},
+        ], temperature=0.1):
+            yield {"type": "token", "text": tok}
+        yield {"type": "done"}
+
+    return sse_response(gen())
+
+
+class PageTranslateReq(BaseModel):
+    paper_id: str
+    page: int
+    target: str = "zh"
+
+
+_tr_cache: dict[tuple[str, int, str], str] = {}
+
+
+@app.post("/api/translate/page")
+async def translate_page(req: PageTranslateReq):
+    paper = db.get_paper(req.paper_id)
+    if not paper:
+        raise HTTPException(404, "文献不存在")
+    key = (req.paper_id, req.page, req.target)
+    if key in _tr_cache:
+        return {"page": req.page, "translation": _tr_cache[key], "cached": True}
+    text = pdf_parser.page_text(library.stored_path(paper).read_bytes(), req.page)
+    if len(text.strip()) < 20:
+        raise HTTPException(400, "该页没有可翻译的文本层（可能是扫描件）")
+    lang = "英文" if req.target == "en" else "中文"
+    translated = await llm.chat([
+        {"role": "system", "content": f"你是学术翻译专家。把下面这一页论文翻译为{lang}，"
+                                      f"保留章节编号、公式（用 LaTeX 行内）、引用标记 [n]，只输出译文。"},
+        {"role": "user", "content": text[:6000]},
+    ], temperature=0.1)
+    _tr_cache[key] = translated
+    if len(_tr_cache) > 200:
+        _tr_cache.pop(next(iter(_tr_cache)))
+    return {"page": req.page, "translation": translated, "cached": False}
+
+
+# ---------------------------------------------------------------- 图谱
+@app.get("/api/graph")
+async def graph():
+    return await analysis.analyze()
+
+
+@app.post("/api/graph/survey")
+async def graph_survey():
+    return sse_response(analysis.survey_stream())
+
+
+@app.post("/api/graph/future")
+async def graph_future():
+    return sse_response(analysis.future_work_stream())
+
+
+# ---------------------------------------------------------------- 写作
+class OutlineReq(BaseModel):
+    topic: str
+
+
+@app.post("/api/writing/outline")
+async def writing_outline(req: OutlineReq):
+    return sse_response(copilot.outline_stream(req.topic))
+
+
+class DiagramReq(BaseModel):
+    kind: str = "mermaid"
+    description: str
+
+
+@app.post("/api/writing/diagram")
+async def writing_diagram(req: DiagramReq):
+    return await copilot.diagram(req.kind, req.description)
+
+
+# ---------------------------------------------------------------- 数据可视化
+def _prof_public(prof: dict) -> dict:
+    return {k: v for k, v in prof.items() if k != "raw"}
+
+
+@app.post("/api/viz/upload")
+async def viz_upload(file: UploadFile = File(...)):
+    data = await file.read()
+    try:
+        prof = copilot.profile_csv(data)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"CSV 解析失败：{exc}") from exc
+    ds = uuid.uuid4().hex[:10]
+    (settings.generated_dir / f"{ds}.csv").write_bytes(data)
+    return {"dataset_id": ds, "filename": file.filename, "profile": _prof_public(prof)}
+
+
+class ChartReq(BaseModel):
+    dataset_id: str
+    chart_type: str = "line"
+    x: str | None = None
+    y: list[str] = []
+
+
+def _load_dataset(ds: str):
+    path = settings.generated_dir / f"{Path(ds).name}.csv"
+    if not path.exists():
+        raise HTTPException(404, "数据集不存在")
+    return copilot.profile_csv(path.read_bytes())
+
+
+@app.post("/api/viz/chart")
+async def viz_chart(req: ChartReq):
+    prof = _load_dataset(req.dataset_id)
+    x = req.x or next((str(c) for c in prof["raw"].columns if str(c) not in req.y), None)
+    option = copilot.chart_option(prof, req.chart_type, x, req.y)
+    return {
+        "option": option,
+        "x": x,
+        "y": req.y or prof["numeric_columns"][:1],
+        "code": copilot.matplotlib_code(req.chart_type, x or "", req.y or prof["numeric_columns"][:1]),
+    }
+
+
+@app.post("/api/viz/caption")
+async def viz_caption(req: ChartReq):
+    prof = _load_dataset(req.dataset_id)
+    x = req.x or next((str(c) for c in prof["raw"].columns if str(c) not in req.y), None)
+    return {"caption": await copilot.caption(prof, req.chart_type, x or "", req.y)}
+
+
+# ---------------------------------------------------------------- arXiv
+class ArxivReq(BaseModel):
+    query: str
+    max_results: int = 6
+
+
+@app.post("/api/arxiv/search")
+async def arxiv_search(req: ArxivReq):
+    return {"results": await arxiv_client.search(req.query, req.max_results)}
+
+
+@app.get("/api/arxiv/latest")
+async def arxiv_latest(category: str = "cs.CL", max_results: int = 6):
+    return {"results": await arxiv_client.latest(category, max_results)}
+
+
+@app.get("/api/arxiv/recommend")
+async def arxiv_recommend(max_results: int = 6):
+    return {"results": await arxiv_client.recommend_for_library(max_results)}
+
+
+class IngestReq(BaseModel):
+    arxiv_id: str
+
+
+@app.post("/api/arxiv/ingest")
+async def arxiv_ingest(req: IngestReq):
+    res = await arxiv_client.ingest(req.arxiv_id)
+    return {"paper": res.get("paper"), "entry": res.get("entry"), "duplicate": res.get("duplicate")}
+
+
+class FeedbackReq(BaseModel):
+    paper_id: str | None = None
+    arxiv_id: str | None = None
+    vote: int = 1
+    reason: str = ""
+
+
+@app.post("/api/feedback")
+async def feedback(req: FeedbackReq):
+    db.add_feedback(req.paper_id, req.arxiv_id, req.vote, req.reason)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 静态资源
+_web = settings.web_dir
+if _web.exists():
+    app.mount("/", StaticFiles(directory=str(_web), html=True), name="web")
