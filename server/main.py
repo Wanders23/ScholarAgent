@@ -37,15 +37,19 @@ from .writing import copilot
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    settings.generated_dir.mkdir(parents=True, exist_ok=True)
     yield
 
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_FILES = 10
 
 app = FastAPI(title="ScholarAgent API", version="2.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -55,8 +59,13 @@ app.add_middleware(
 async def health():
     return {
         "llm": await llm.health(),
+        "embedding": await llm.embedding_health(),
         "index": index.health(),
         "library": library.stats(),
+        "ocr": {"enabled": settings.ocr_enabled,
+                "engine": settings.tesseract_cmd or "未配置（仅影响扫描件）"},
+        "paths": {"data": str(settings.data_path),
+                  "db": str(settings.data_path / "scholar.db")},
         "config": settings.public_dict(),
     }
 
@@ -78,9 +87,15 @@ async def list_papers():
 @app.post("/api/library/upload")
 async def upload(files: list[UploadFile] = File(...)):
     results: list[dict] = []
+    if len(files) > MAX_FILES:
+        raise HTTPException(400, f"单次最多上传 {MAX_FILES} 个文件")
     for f in files:
+        name = Path(f.filename or "untitled.pdf").name  # 防路径穿越
         data = await f.read()
-        name = f.filename or "untitled.pdf"
+        if len(data) > MAX_UPLOAD_BYTES:
+            results.append({"filename": name,
+                            "error": f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 限制"})
+            continue
         if not data.startswith(b"%PDF"):
             results.append({"filename": name, "error": "不是有效的 PDF 文件"})
             continue
@@ -204,7 +219,7 @@ class QAReq(BaseModel):
     question: str
     paper_id: str | None = None
     k: int | None = None
-    history: list[dict] = []
+    history: list[dict] = Field(default_factory=list)
 
 
 @app.post("/api/rag/answer")
@@ -300,18 +315,32 @@ async def translate_aligned(req: AlignedReq):
             return
         yield {"type": "source", "page": req.page, "segments": segs, "truncated": truncated}
         if key in _align_cache:
-            yield {"type": "done", "translations": _align_cache[key],
-                   "complete": True, "cached": True}
+            cached = _align_cache[key]
+            for start in range(0, len(cached), 6):
+                yield {"type": "batch", "start": start, "translations": cached[start:start + 6]}
+            yield {"type": "done", "translations": cached, "complete": True, "cached": True}
             return
-        try:
-            translations, complete = await translate.translate_segments(segs, req.target)
-        except Exception as exc:  # noqa: BLE001
-            yield {"type": "error", "message": f"对照翻译失败：{exc}"}
-            return
-        _align_cache[key] = translations
-        if len(_align_cache) > 300:
-            _align_cache.pop(next(iter(_align_cache)))
-        yield {"type": "done", "translations": translations, "complete": complete, "cached": False}
+        merged: list[str] = [""] * len(segs)
+        failed = 0
+        for start in range(0, len(segs), 6):
+            batch = segs[start:start + 6]
+            try:
+                part, _ = await translate.translate_segments(batch, req.target)
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                part = [""] * len(batch)
+                yield {"type": "batch", "start": start, "translations": part,
+                       "failed": True, "message": f"本批翻译失败：{exc}"}
+                continue
+            part = (part + [""] * len(batch))[:len(batch)]
+            merged[start:start + len(part)] = part
+            yield {"type": "batch", "start": start, "translations": part}
+        complete = failed == 0 and all(merged)
+        if complete and len("".join(merged)) <= 20000:
+            _align_cache[key] = merged
+            if len(_align_cache) > 300:
+                _align_cache.pop(next(iter(_align_cache)))
+        yield {"type": "done", "translations": merged, "complete": complete, "cached": False}
 
     return sse_response(gen())
 
@@ -344,7 +373,7 @@ async def writing_outline(req: OutlineReq):
 
 class DraftReq(BaseModel):
     topic: str
-    paper_ids: list[str] = []
+    paper_ids: list[str] = Field(default_factory=list)
 
 
 @app.post("/api/writing/draft")
@@ -388,6 +417,7 @@ async def viz_upload(file: UploadFile = File(...)):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(400, f"CSV 解析失败：{exc}") from exc
     ds = uuid.uuid4().hex[:10]
+    settings.generated_dir.mkdir(parents=True, exist_ok=True)
     (settings.generated_dir / f"{ds}.csv").write_bytes(data)
     return {"dataset_id": ds, "filename": file.filename, "profile": _prof_public(prof)}
 
@@ -396,7 +426,7 @@ class ChartReq(BaseModel):
     dataset_id: str
     chart_type: str = "line"
     x: str | None = None
-    y: list[str] = []
+    y: list[str] = Field(default_factory=list)
 
 
 def _load_dataset(ds: str):
@@ -478,7 +508,7 @@ async def experiments_compare(paper_ids: str = ""):
 
 
 class ExperimentReq(BaseModel):
-    paper_ids: list[str] = []
+    paper_ids: list[str] = Field(default_factory=list)
     force: bool = False
 
 

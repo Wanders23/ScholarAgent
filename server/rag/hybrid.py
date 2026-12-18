@@ -165,17 +165,22 @@ async def _llm_rerank(query: str, hits: list[dict]) -> list[dict]:
         return hits
 
 
-def context_block(hits: list[dict], max_chars: int = 6000) -> str:
-    """把检索结果组装成带编号的上下文，供问答/写作复用。"""
-    parts, used = [], 0
+def context_block(hits: list[dict], max_chars: int = 6000) -> tuple[str, list[dict]]:
+    """组装带编号的上下文，返回 (上下文, 实际注入的片段列表)。
+
+    返回值必须成对使用：sources / 校验 / 置信度都只能基于真正进入提示词的片段，
+    否则会出现“引用了编号但模型从没见过”的错位。
+    """
+    parts, used_hits, used = [], [], 0
     for i, h in enumerate(hits, start=1):
         text = re.sub(r"\s+", " ", h.get("context") or h["text"]).strip()
         piece = f"[S{i}] 《{h['paper_title']}》第 {h['page']} 页"
         if h.get("heading"):
             piece += f" · {h['heading']}"
         piece += f"\n{text}"
-        if used + len(piece) > max_chars:
+        if used + len(piece) > max_chars and parts:
             break
         parts.append(piece)
+        used_hits.append(h)
         used += len(piece)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), used_hits

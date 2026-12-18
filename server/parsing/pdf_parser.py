@@ -96,7 +96,7 @@ def _parse_sync(data: bytes, filename: str) -> ParsedPaper:
     p.is_scanned = p.pages > 0 and (p.char_count / max(p.pages, 1) < 120)
 
     if p.is_scanned:
-        # 扫描件无文本层：先给出占位文本保证可入库，OCR 成功后再覆盖
+        # 扫描件无文本层：只保留页数语义，暂不建 chunks，避免占位文本伪装成证据
         p.page_texts = [f"（第 {i + 1} 页为扫描图像，未识别文本）" for i in range(p.pages)]
         p.full_text = "\n".join(p.page_texts)
         p.char_count = 0
@@ -109,7 +109,8 @@ def _parse_sync(data: bytes, filename: str) -> ParsedPaper:
     _fill_semantics(p, doc.metadata or {})
     _drop_title_heading(p)
     p.refs = _extract_refs(doc, p.toc, p.page_texts)
-    _build_chunks(p, doc)
+    if not p.is_scanned:  # OCR 成功后在 parse_pdf 里再重建
+        _build_chunks(p, doc)
     return p
 
 
@@ -197,10 +198,10 @@ def _extract_toc(doc, body_size: float) -> list[dict]:
                     continue
                 seen.add(key)
                 level = 1 if size >= body_size + 3 or (bold and numbered and size >= body_size + 1) else 2
-                if numbered and re.match(r"^\s*\d+\.\d", text):
-                    level = 2
-                elif numbered and re.match(r"^\s*\d+\.\d+\.\d", text):
+                if numbered and re.match(r"^\s*\d+\.\d+\.\d", text):
                     level = 3
+                elif numbered and re.match(r"^\s*\d+\.\d", text):
+                    level = 2
                 toc.append({"level": level, "title": text, "page": page_no})
     return toc[:300]
 
@@ -347,7 +348,14 @@ def _extract_refs(doc, toc: list[dict], page_texts: list[str]) -> list[dict]:
     if start_page is None:
         return []
 
-    raw = "\n".join(page_texts[start_page - 1: start_page + 6])
+    raw_parts: list[str] = []
+    total = 0
+    for txt in page_texts[start_page - 1:]:
+        raw_parts.append(txt)
+        total += len(txt)
+        if total >= 120_000:  # 按字符上限读到文末，而不是固定 6 页
+            break
+    raw = "\n".join(raw_parts)
     raw = re.sub(r"(?im)^\s*(references|bibliography|参考文献)\s*$", "", raw, count=1)
     entries = _split_references(raw)
 
@@ -587,16 +595,14 @@ def page_text(data: bytes, page_no: int) -> str:
 
 
 def page_blocks(data: bytes, page_no: int) -> list[str]:
-    """按版面文本块切段，供段落级双语对照使用（块顺序即阅读顺序）。"""
+    """按版面文本块切段，供段落级双语对照使用（双栏重排、去页眉页脚/页码）。"""
     doc = fitz.open(stream=data, filetype="pdf")
     try:
         idx = min(max(page_no - 1, 0), len(doc) - 1)
         out: list[str] = []
-        for block in doc[idx].get_text("blocks"):
-            if len(block) >= 7 and block[6] != 0:  # 跳过图片块
-                continue
-            text = str(block[4] or "").strip()
-            if text:
+        for block in _page_layout_blocks(doc, idx + 1):
+            text = _clean_page_text(block["text"])
+            if len(text) >= 10:
                 out.append(text)
         return out
     finally:

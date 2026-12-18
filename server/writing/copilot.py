@@ -24,7 +24,8 @@ async def outline_stream(topic: str) -> AsyncIterator[dict]:
         hits = await hybrid.retrieve(topic, k=6)
     except Exception:  # noqa: BLE001
         hits = []
-    context = hybrid.context_block(hits, max_chars=5000) or "（当前文献库为空）"
+    context, _ = hybrid.context_block(hits, max_chars=5000)
+    context = context or "（当前文献库为空）"
     papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
     refs = [f"[{i}] {p.get('title')}（{p.get('authors') or '作者未知'}，{p.get('year') or '年份未知'}）"
             for i, p in enumerate(papers, start=1)]
@@ -42,17 +43,34 @@ async def outline_stream(topic: str) -> AsyncIterator[dict]:
         yield {"type": "token", "text": tok}
 
     valid = {i for i in range(1, len(papers) + 1)}
+    original = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
+    full, removed = _strip_refs(full, valid)
     cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
-    invalid = sorted(cited - valid)
     yield {
         "type": "refs",
         "refs": [{"index": i, "title": p.get("title"), "authors": p.get("authors"),
                   "year": p.get("year"), "filename": p.get("filename"), "id": p.get("id")}
                  for i, p in enumerate(papers, start=1)],
         "citations": sorted(cited),
-        "invalid": invalid,
+        "invalid": sorted(original - valid),
     }
-    yield {"type": "done"}
+    if removed:
+        yield {"type": "guard", "removed": removed,
+               "message": f"已移除 {removed} 个不在本地文献库中的引用编号"}
+    yield {"type": "done", "answer": full}
+
+
+def _strip_refs(text: str, valid: set[int]) -> tuple[str, int]:
+    removed = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        if int(m.group(1)) in valid:
+            return m.group(0)
+        removed += 1
+        return ""
+
+    return re.sub(r"\[(\d+)\]", repl, text), removed
 
 
 DRAFT_PROMPT = """你是学术写作助手。请基于本地文献证据，写一篇中文论文草稿（Markdown）：
@@ -99,7 +117,15 @@ async def draft_stream(topic: str, paper_ids: list[str] | None = None) -> AsyncI
         hits = await hybrid.retrieve(topic, k=8, paper_ids=[p["id"] for p in papers] or None)
     except Exception:  # noqa: BLE001
         hits = []
-    context = hybrid.context_block(hits, max_chars=8000)
+    context, _ = hybrid.context_block(hits, max_chars=8000)
+    supplements = []
+    for p in papers:
+        abstract = (p.get("abstract") or "").strip()
+        if abstract:
+            supplements.append(f"《{p.get('title')}》摘要：{abstract[:450]}")
+    if supplements:
+        context = (context + "\n\n【文献摘要补充（覆盖全部允许引用文献）】\n"
+                   + "\n\n".join(supplements))[:14000]
     if not context:
         context = "\n\n".join(
             f"《{p.get('title')}》摘要：{(p.get('abstract') or '')[:400]}" for p in papers)
@@ -245,8 +271,14 @@ def _strip_fence(text: str) -> str:
 
 
 # ------------------------------------------------------------------ CSV 可视化
+MAX_CSV_BYTES = 8 * 1024 * 1024
+MAX_CSV_ROWS = 20000
+
+
 def profile_csv(data: bytes) -> dict:
-    df = pd.read_csv(io.BytesIO(data))
+    if len(data) > MAX_CSV_BYTES:
+        raise ValueError(f"CSV 超过 {MAX_CSV_BYTES // (1024 * 1024)}MB 限制")
+    df = pd.read_csv(io.BytesIO(data), nrows=MAX_CSV_ROWS)
     if df.empty:
         raise ValueError("CSV 没有数据行")
     df = df.dropna(how="all")
@@ -256,6 +288,7 @@ def profile_csv(data: bytes) -> dict:
                      "missing": int(df[c].isna().sum()),
                      "numeric": c in numeric} for c in df.columns],
         "rows": int(len(df)),
+        "truncated": len(df) >= MAX_CSV_ROWS,
         "numeric_columns": [str(c) for c in numeric],
         "preview": json.loads(df.head(8).to_json(orient="records", force_ascii=False)),
         "describe": json.loads(df[numeric].describe().to_json(force_ascii=False)) if numeric else {},

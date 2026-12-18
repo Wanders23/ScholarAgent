@@ -111,7 +111,7 @@ async def execute(name: str, args: dict, state: dict) -> str:
 
 async def _search_library(args: dict, state: dict) -> str:
     query = str(args.get("query") or "").strip()
-    k = int(args.get("k") or 6)
+    k = max(1, min(int(args.get("k") or 6), 10))
     paper_ids = state.get("paper_ids") or None
     hits = await hybrid.retrieve(query, k=k, paper_ids=paper_ids)
     if not hits:
@@ -121,13 +121,14 @@ async def _search_library(args: dict, state: dict) -> str:
     lines = []
     for i, h in enumerate(hits, start=1):
         idx = base + i
-        snippet = re.sub(r"\s+", " ", h["text"])[:700]
+        evidence = h.get("context") or h["text"]
+        snippet = re.sub(r"\s+", " ", evidence)[:1200]
         lines.append(f"[S{idx}] 《{h['paper_title']}》第 {h['page']} 页：{snippet}")
         state.setdefault("sources", []).append({
             "index": idx, "paper_id": h["paper_id"], "title": h["paper_title"],
             "page": h["page"], "heading": h.get("heading", ""),
-            "snippet": h["text"][:220], "bbox": h.get("bbox"),
-            "text_full": h["text"], "used": False,
+            "snippet": re.sub(r"\s+", " ", evidence)[:220], "bbox": h.get("bbox"),
+            "text_full": evidence, "used": False,
         })
     return "\n\n".join(lines)
 

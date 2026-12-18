@@ -6,12 +6,15 @@ Function Call；终答阶段用同一上下文做 Token 级流式输出，并复
 from __future__ import annotations
 
 import json
+import re
 from typing import AsyncIterator
 
 from .. import llm
 from ..config import settings
 from ..rag import answer
 from . import tools
+
+GREETING_RE = re.compile(r"^(你好|您好|hi|hello|hey|谢谢|感谢|在吗|早上好|晚上好)[!！。.\s]*$", re.I)
 
 PLANNER_PROMPT = """你是 ScholarAgent 的规划器，负责决定是否需要调用工具来回答问题。
 可用工具：本地文献混合检索、文献库清单、arXiv 联网检索、arXiv 入库、引用图谱、学术翻译。
@@ -38,6 +41,11 @@ async def run_stream(message: str, history: list[dict] | None = None,
         return
 
     state: dict = {"sources": [], "paper_ids": paper_ids}
+    if GREETING_RE.match(message) and len(message) <= 20:
+        reply = "你好，我是 ScholarAgent。可以帮你检索本地文献、对比实验设置、梳理引用图谱或写论文草稿。"
+        yield {"type": "token", "text": reply}
+        yield {"type": "done", "answer": reply, "sources": [], "guard": [], "agent": True, "steps": 0}
+        return
     messages: list[dict] = [{"role": "system", "content": PLANNER_PROMPT}]
     if paper_ids:
         messages.append({"role": "system",
@@ -49,6 +57,7 @@ async def run_stream(message: str, history: list[dict] | None = None,
     messages.append({"role": "user", "content": message})
 
     used_tools = False
+    tool_steps = 0
     try:
         for step in range(settings.max_agent_steps):
             yield {"type": "thinking", "step": step + 1,
@@ -58,6 +67,7 @@ async def run_stream(message: str, history: list[dict] | None = None,
             if not calls:
                 break
             used_tools = True
+            tool_steps += 1
             messages.append({
                 "role": "assistant",
                 "content": msg.content or "",
@@ -76,7 +86,7 @@ async def run_stream(message: str, history: list[dict] | None = None,
                 result = await tools.execute(name, args, state)
                 yield {"type": "tool_result", "name": name, "result": result[:1500]}
                 messages.append({"role": "tool", "tool_call_id": call.id,
-                                 "name": name, "content": result})
+                                 "name": name, "content": result[:4000]})
     except Exception as exc:  # noqa: BLE001
         # 工具调用不可用时降级为标准抗幻觉 RAG
         yield {"type": "thinking", "step": 0,
@@ -102,16 +112,36 @@ async def run_stream(message: str, history: list[dict] | None = None,
             full += tok
             yield {"type": "token", "text": tok}
     except Exception as exc:  # noqa: BLE001
-        yield {"type": "error", "message": f"模型调用失败：{type(exc).__name__}: {exc}"}
-        return
+        sources_fb = state.get("sources", [])
+        if sources_fb:
+            full = answer._extractive_answer([
+                {"paper_title": s.get("title"), "page": s.get("page"),
+                 "text": s.get("text_full") or s.get("snippet", "")}
+                for s in sources_fb
+            ])
+            yield {"type": "status", "stage": "fallback",
+                   "message": "模型调用失败，已降级为抽取式证据回答"}
+            yield {"type": "token", "text": full}
+        else:
+            yield {"type": "error", "message": f"模型调用失败：{type(exc).__name__}: {exc}"}
+            return
 
-    hits = [{"text": s.get("text_full") or s.get("snippet", "")} for s in state.get("sources", [])]
-    issues = answer.verify(full, hits) if hits else []
-    cited = set(answer.cited_indices(full))
     sources = state.get("sources", [])
+    hits = [{"paper_title": s.get("title"), "page": s.get("page"),
+             "text": s.get("text_full") or s.get("snippet", "")} for s in sources]
+    if hits:
+        issues = answer.verify(full, hits)
+    else:
+        issues = [{"level": "info", "type": "evidence",
+                   "message": "本次未检索原文片段，回答仅基于工具摘要，建议切换到问答获取可溯源证据。"}]
+    full, removed = answer.strip_invalid_citations(full, len(sources))
+    if removed:
+        issues.append({"level": "warn", "type": "citation",
+                       "message": f"已自动移除 {removed} 个指向不存在片段的引用"})
+    cited = set(answer.cited_indices(full))
     for s in sources:
         s["used"] = s["index"] in cited
     yield {"type": "guard", "issues": issues}
     yield {"type": "done", "answer": full.strip(),
            "sources": [{k: v for k, v in s.items() if k != "text_full"} for s in sources],
-           "guard": issues, "agent": True, "steps": len(messages)}
+           "guard": issues, "agent": True, "steps": tool_steps}

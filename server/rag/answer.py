@@ -55,10 +55,14 @@ async def answer_stream(
                "sources": [], "guard": [], "confidence": 0.0}
         return
 
-    sources = [_source(i, h) for i, h in enumerate(hits, start=1)]
+    context, used_hits = hybrid.context_block(hits)
+    if not used_hits:
+        yield {"type": "done", "answer": "检索到片段但上下文预算为空，请缩小问题范围后重试。",
+               "sources": [], "guard": [], "confidence": 0.0}
+        return
+    sources = [_source(i, h) for i, h in enumerate(used_hits, start=1)]
     yield {"type": "sources", "sources": sources}
 
-    context = hybrid.context_block(hits)
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     for turn in (history or [])[-6:]:
         if turn.get("role") in ("user", "assistant") and turn.get("content"):
@@ -70,23 +74,33 @@ async def answer_stream(
 
     yield {"type": "status", "stage": "generate", "message": "正在基于证据生成回答…"}
     full = ""
+    fallback = ""
     try:
         async for token in llm.stream_chat(messages, temperature=0.15):
             full += token
             yield {"type": "token", "text": token}
     except Exception as exc:  # noqa: BLE001
-        yield {"type": "error", "message": f"模型调用失败：{type(exc).__name__}: {exc}"}
-        return
+        # 模型不可用时不让用户空手而归：退化为可溯源的抽取式答案
+        fallback = f"{type(exc).__name__}: {exc}"
+        full = _extractive_answer(used_hits)
+        yield {"type": "status", "stage": "fallback",
+               "message": "模型调用失败，已降级为抽取式证据回答"}
+        yield {"type": "token", "text": full}
 
-    issues = verify(full, hits)
-    full, removed = strip_invalid_citations(full, len(hits))
+    issues = verify(full, used_hits)
+    full, removed = strip_invalid_citations(full, len(used_hits))
     if removed:
         issues.append({"level": "warn", "type": "citation",
                        "message": f"已自动移除 {removed} 个指向不存在片段的引用"})
+    if fallback:
+        issues.append({"level": "warn", "type": "fallback",
+                       "message": f"模型异常（{fallback}），当前为抽取式兜底答案。"})
     cited = set(cited_indices(full))
     for s in sources:
         s["used"] = s["index"] in cited
-    confidence = _confidence(hits, cited)
+    confidence = _confidence(used_hits, cited)
+    if _is_refusal(full):
+        confidence = min(confidence, 0.35)
     yield {"type": "guard", "issues": issues, "confidence": confidence}
     yield {"type": "done", "answer": full.strip(), "sources": sources,
            "guard": issues, "confidence": confidence}
@@ -97,15 +111,16 @@ async def ask(question: str, paper_ids: list[str] | None = None, k: int | None =
     hits = await hybrid.retrieve(question, k=k, paper_ids=paper_ids)
     if not hits:
         return {"answer": "当前文献库为空。", "sources": []}
-    context = hybrid.context_block(hits)
+    context, used_hits = hybrid.context_block(hits)
     answer = await llm.chat([
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": f"【文献片段】\n{context}\n\n【问题】\n{question}"},
     ], temperature=0.15)
+    answer, _ = strip_invalid_citations(answer, len(used_hits))
     return {
         "answer": answer,
-        "sources": [_source(i, h) for i, h in enumerate(hits, start=1)],
-        "guard": verify(answer, hits),
+        "sources": [_source(i, h) for i, h in enumerate(used_hits, start=1)],
+        "guard": verify(answer, used_hits),
     }
 
 
@@ -124,23 +139,48 @@ def _source(i: int, h: dict) -> dict:
 
 
 def strip_invalid_citations(text: str, n: int) -> tuple[str, int]:
-    """引用核验：删除指向不存在片段的 [S#]，保证正文引用都能在检索片段中查到。"""
+    """引用核验：支持 [S1, S9] 这类多引用，只保留真实存在的编号。"""
     removed = 0
 
     def repl(m: re.Match) -> str:
         nonlocal removed
-        if 1 <= int(m.group(1)) <= n:
+        parts = [p.strip() for p in m.group(1).split(",") if p.strip()]
+        if not parts or not all(re.fullmatch(r"S\d+", p) for p in parts):
             return m.group(0)
-        removed += 1
-        return ""
+        keep = []
+        for part in parts:
+            if 1 <= int(part[1:]) <= n:
+                keep.append(part)
+            else:
+                removed += 1
+        return f"[{', '.join(keep)}]" if keep else ""
 
-    return re.sub(r"\[S(\d+)\]", repl, text), removed
+    return re.sub(r"\[([^\]]+)\]", repl, text), removed
+
+
+REFUSAL_RE = re.compile(
+    r"(?i)无法|不能确定|没有找到|未提及|未给出|证据不足|insufficient|cannot determine|not enough evidence")
+
+
+def _is_refusal(text: str) -> bool:
+    """带 [S#] 引用的部分回答不算整段拒答。"""
+    return bool(REFUSAL_RE.search(text or "")) and not re.search(r"\[S\d", text or "")
+
+
+def _extractive_answer(hits: list[dict], limit: int = 3) -> str:
+    """模型不可用时的抽取式兜底：只摘原文片段，不生成新事实。"""
+    lines = ["模型暂时不可用，以下是从检索片段中直接摘录的可溯源依据："]
+    for i, h in enumerate(hits[:limit], start=1):
+        snippet = re.sub(r"\s+", " ", h.get("context") or h["text"]).strip()[:260]
+        lines.append(f"{i}. 《{h['paper_title']}》第 {h['page']} 页 [S{i}]：{snippet}")
+    lines.append("如需完整回答，请稍后重试。")
+    return "\n\n".join(lines)
 
 
 def verify(answer: str, hits: list[dict]) -> list[dict]:
     """返回可解释的校验问题列表（用于前端"抗幻觉徽章"）。"""
     issues: list[dict] = []
-    context = " ".join(h["text"] for h in hits)
+    context = " ".join(h.get("context") or h["text"] for h in hits)
     ctx_norm = _norm_nums(context)
 
     cited = cited_indices(answer)
@@ -148,18 +188,25 @@ def verify(answer: str, hits: list[dict]) -> list[dict]:
     if invalid:
         issues.append({"level": "error", "type": "citation",
                        "message": f"存在越界引用编号 {invalid}，已在前端标记为不可信。"})
+    refusal = _is_refusal(answer)
     if not cited:
-        issues.append({"level": "warn", "type": "citation",
-                       "message": "回答未标注任何 [S#] 来源，无法逐句溯源。"})
+        if refusal:
+            issues.append({"level": "info", "type": "hedge",
+                           "message": "模型判定证据不足并拒答，属于抗幻觉的预期行为。"})
+        else:
+            issues.append({"level": "warn", "type": "citation",
+                           "message": "回答未标注任何 [S#] 来源，无法逐句溯源。"})
 
-    nums = [n for n in NUM_RE.findall(answer) if len(n.strip()) >= 2]
+    # 数值校验前先剥离 [S1, S2] 等引用标记，避免把引用编号当数值
+    plain = re.sub(r"\[[^\]]*\]", "", answer or "")
+    nums = [n for n in NUM_RE.findall(plain) if len(n.strip()) >= 2]
     missing = [n for n in nums if _norm_num(n) not in ctx_norm]
     if nums and len(missing) / max(len(nums), 1) > 0.35:
         issues.append({"level": "warn", "type": "numeric",
                        "message": f"{len(missing)}/{len(nums)} 个数值未在原文片段中直接出现，"
                                   f"请人工核对：{', '.join(missing[:8])}"})
 
-    if re.search(r"(?i)无法|不能确定|没有找到|insufficient", answer) and cited:
+    if refusal and cited:
         issues.append({"level": "info", "type": "hedge",
                        "message": "模型主动声明了证据不足，属于抗幻觉的预期行为。"})
     return issues

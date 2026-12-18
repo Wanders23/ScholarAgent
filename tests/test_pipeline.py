@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
@@ -19,11 +20,14 @@ os.environ.setdefault("LLM_PROVIDER", "ollama")
 
 import pymupdf as fitz  # noqa: E402
 
-from server import db  # noqa: E402
+from server import db, translate  # noqa: E402
+from server.analysis import experiment  # noqa: E402
 from server.config import settings  # noqa: E402
+from server.graph import analysis as graph_analysis  # noqa: E402
 from server.parsing import dedup, pdf_parser  # noqa: E402
-from server.rag import answer, text_utils as tu  # noqa: E402
+from server.rag import answer, hybrid, index, text_utils as tu  # noqa: E402
 from server.rag.index import BM25  # noqa: E402
+from server.writing import copilot  # noqa: E402
 
 checks = []
 
@@ -110,6 +114,89 @@ async def main() -> None:
     check("引用落库", len(db.refs_of(pid)) == len(parsed.refs))
     db.update_paper(pid, status="ready")
     check("库版本递增机制", db.library_version() is not None)
+
+    print("[6] 上下文截断与引用一致性")
+    many = [{"paper_title": "P", "page": i, "heading": "", "text": "x" * 400,
+             "context": "x" * 500} for i in range(1, 9)]
+    ctx, used = hybrid.context_block(many, max_chars=1600)
+    check("截断后 used_hits 与上下文编号一致",
+          len(used) < len(many) and ctx.count("[S") == len(used) and len(used) >= 1)
+    cleaned, removed = answer.strip_invalid_citations("A [S1, S9] B [S2,S3]", 1)
+    check("多引用越界只保留合法编号",
+          " ".join(cleaned.split()) == "A [S1] B" and removed == 3)
+
+    print("[7] 拒答与数值校验")
+    refuse_issues = answer.verify("无法从当前文献库中找到明确依据。", [{"text": "无关片段"}])
+    check("拒答不误报未标注来源",
+          not any(i["type"] == "citation" and i["level"] == "warn" for i in refuse_issues))
+    num_issues = answer.verify("准确率 95.2% [12]", [{"text": "准确率 95.2%"}])
+    check("引用编号不被当作数值", not any(i["type"] == "numeric" for i in num_issues))
+
+    print("[8] 扫描件与实验容错")
+    scan_path = str(tmp / "scan.pdf")
+    doc = fitz.open()
+    doc.new_page().insert_text((72, 72), "x", fontsize=8)
+    doc.save(scan_path)
+    doc.close()
+    scanned = await pdf_parser.parse_pdf(Path(scan_path).read_bytes(), "scan.pdf")
+    check("扫描件不生成占位 chunks", scanned.is_scanned and len(scanned.chunks) == 0)
+    cell = experiment._verify_cell("8 NVIDIA P100 GPUs", {1}, {1: "we use 8 nvidia p100 gpus"})
+    check("实验单元格非 dict 容错", isinstance(cell, dict) and cell["value"].startswith("8 NVIDIA"))
+
+    print("[9] 翻译与导出")
+    segs, _ = translate.segments_of([
+        "Preprint. Under review.", "This is a sufficiently long paragraph about attention.",
+        "123", "Copyright © 2024"])
+    check("翻译段落清洗页眉页脚", len(segs) == 1, str(segs))
+    md = "## 标题\n正文引用 [1]。"
+    docx_bytes = copilot.export_document("主题", md, "docx")[0]
+    tex_bytes = copilot.export_document("主题", md, "tex")[0]
+    check("Word 导出有效", docx_bytes[:2] == b"PK" and len(docx_bytes) > 1000)
+    check("LaTeX 导出有效", b"\\documentclass" in tex_bytes)
+
+    print("[10] 版本判重 / RRF / 上传限制 / Future Work 页码")
+    check("同源版本判重", dedup.is_same_work(
+        {"arxiv_id": "1706.03762", "title": "Attention Is All You Need"},
+        {"arxiv_id": "1706.03762", "title": "Attention Is All You Need (v7)"}))
+
+    pid2 = db.insert_paper({"filename": "q.pdf", "stored_name": "y.pdf", "sha256": "def",
+                            "title": "BERT", "arxiv_id": "1810.04805"})
+    db.insert_chunks(pid2, [{"page": 1, "heading": "", "text": "BERT uses bidirectional Transformers.",
+                             "bbox": None}])
+    db.update_paper(pid2, status="ready")
+
+    async def fake_expand(_q): return [_q]
+
+    async def fake_dense(_q, _k, _pids=None):
+        return [{"chunk_id": f"{pid}:0", "paper_id": pid, "page": 1,
+                 "text": "We train on 8 NVIDIA P100 GPUs.", "similarity": 0.9},
+                {"chunk_id": f"{pid2}:0", "paper_id": pid2, "page": 1,
+                 "text": "BERT uses bidirectional Transformers.", "similarity": 0.8}]
+
+    def fake_sparse(_q, _k, _pids=None):
+        return list(reversed(awaitable_dense))
+
+    awaitable_dense = await fake_dense("", 0)
+    hybrid._expand_queries = fake_expand
+    index.dense_search = fake_dense
+    index.sparse_search = fake_sparse
+    fused = await hybrid.retrieve("gpu bert", k=2, rerank=False)
+    check("RRF 融合跨文献召回", {h["paper_id"] for h in fused} == {pid, pid2})
+
+    from server import main as server_main
+    check("上传限制已配置",
+          server_main.MAX_FILES >= 1 and server_main.MAX_UPLOAD_BYTES >= 1024 * 1024)
+
+    db.insert_chunks(pid, [{"page": 2, "heading": "5 Future Work",
+                            "text": "Future work should explore multimodal pretraining.", "bbox": None}])
+
+    async def fake_json(_system, _user, temperature=0.0):
+        return '[{"text": "探索多模态预训练", "page": 2}]'
+
+    graph_analysis.llm.json_chat = fake_json
+    ideas = await graph_analysis._extract_ideas(
+        {"id": pid, "title": parsed.title, "year": "2017"}, asyncio.Semaphore(1))
+    check("Future Work 页码来自实际片段", bool(ideas) and ideas[0]["page"] == 2)
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} 通过")

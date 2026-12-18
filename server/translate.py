@@ -35,6 +35,9 @@ def segments_of(blocks: list[str]) -> tuple[list[str], bool]:
         text = re.sub(r"\s+", " ", block or "").strip()
         if len(text) < 6 or re.fullmatch(r"[\d\s\-–—.]+", text):
             continue
+        if re.match(r"(?i)^(preprint\.?\s*under review|under review|arxiv:\s*\d{4}\.\d{4,5}(v\d+)?|"
+                    r"all rights reserved|copyright\s*©|©\s*\d{4})", text):
+            continue
         if len(segs) >= MAX_SEGMENTS or used + len(text) > MAX_CHARS:
             truncated = True
             break

@@ -23,7 +23,11 @@ MAX_EXTERNAL = 30
 
 
 def _papers() -> list[dict]:
-    return [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] != "error"]
+    return [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
+
+
+def _norm_text(s: str) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip().lower()
 
 
 def _ref_year(raw: str, fallback: str = "") -> str:
@@ -274,8 +278,16 @@ async def survey_stream() -> AsyncIterator[dict]:
         "3) 结尾给出当前领域的技术趋势判断；\n"
         "4) 只使用上面给出的信息，不要编造未出现的论文或数据。"
     )
+    full = ""
     async for tok in llm.stream_chat([{"role": "user", "content": prompt}], temperature=0.3):
-        yield {"type": "token", "text": tok}
+        full += tok
+    from ..rag import answer as rag_answer
+    full, removed = rag_answer.strip_invalid_citations(full, len(ordered))
+    yield {"type": "token", "text": full}
+    if removed:
+        yield {"type": "guard", "issues": [{
+            "level": "warn", "type": "citation",
+            "message": f"综述中 {removed} 个越界引用编号已被移除"}]}
 
     appendix = "\n\n### 依据（本地文献 · 页码）\n" + "\n".join(
         f"[{i}] 《{n['title']}》（{n['year'] or '年份未知'}）P1 摘要 · PageRank {n['pagerank']:.3f}"
@@ -314,16 +326,34 @@ async def _extract_ideas(paper: dict, sem: asyncio.Semaphore) -> list[dict]:
         try:
             raw = await llm.json_chat(
                 "你是学术信息抽取器。只输出 JSON 数组，不要输出解释。",
-                "从以下论文片段中抽取作者明确提出的未来研究方向（Future Work），"
-                "每条不超过 40 字，最多 3 条。若没有，输出 []。\n"
+                "从以下论文片段中抽取作者明确提出的未来研究方向（Future Work）。"
+                "输出 JSON 数组，元素格式 {\"text\": \"不超过40字的方向\", \"page\": 页码整数}，"
+                "page 必须是该方向所在片段的 [P#] 标注；最多 3 条，若没有输出 []。\n"
                 f"论文：{paper.get('title')}\n片段：\n{listing}",
             )
             items = _parse_json_list(raw)
         except Exception:  # noqa: BLE001
             return []
-    page = passages[0]["page"]
-    return [{"text": str(x)[:120], "paper_id": paper["id"], "paper_title": paper.get("title"),
-             "year": paper.get("year") or "", "page": page} for x in items if str(x).strip()][:3]
+    valid_pages = {p["page"] for p in passages}
+    default_page = passages[0]["page"]
+    out: list[dict] = []
+    for item in items[:3]:
+        if isinstance(item, dict):
+            text = str(item.get("text") or "").strip()[:120]
+            try:
+                page = int(item.get("page"))
+            except (TypeError, ValueError):
+                page = default_page
+            if page not in valid_pages:
+                page = default_page
+        else:
+            text = str(item).strip()[:120]
+            page = default_page
+        if not text:
+            continue
+        out.append({"text": text, "paper_id": paper["id"], "paper_title": paper.get("title"),
+                    "year": paper.get("year") or "", "page": page})
+    return out
 
 
 def _parse_json_list(raw: str) -> list:
@@ -392,8 +422,16 @@ async def _judge_idea(idea: dict, later_ids: list[str]) -> dict:
         status = str(data.get("status", "open")).lower()
         if status not in ("solved", "partial", "open"):
             status = "open"
-        return {"status": status, "reason": str(data.get("reason", ""))[:80],
-                "evidence": str(data.get("evidence", ""))[:120],
+        evidence = str(data.get("evidence", ""))[:120]
+        reason = str(data.get("reason", ""))[:80]
+        # 证据必须是检索片段的原文子串；否则降级为 open/unverified，避免“假已解决”
+        if status != "open":
+            hit_text = _norm_text(" ".join(h["text"] for h in hits))
+            if not evidence or _norm_text(evidence) not in hit_text:
+                status = "open"
+                reason = "判定证据无法在原文中逐字命中，保守标注为开放问题"
+        return {"status": status, "reason": reason,
+                "evidence": evidence,
                 "sources": [{"title": h["paper_title"], "page": h["page"]} for h in hits]}
     except Exception:  # noqa: BLE001
         return {"status": "open", "reason": "判定失败，保守标注为开放问题", "evidence": "",

@@ -56,13 +56,52 @@ async def chat(
     max_tokens: int | None = None,
     model: str | None = None,
 ) -> str:
-    resp = await client().chat.completions.create(
+    resp = await _retry(lambda: client().chat.completions.create(
         model=model or settings.llm_name,
         messages=messages,
         temperature=temperature,
         max_tokens=max_tokens,
-    )
+    ))
     return (resp.choices[0].message.content or "").strip()
+
+
+RETRYABLE_STATUS = {402, 429, 500, 502, 503, 504}
+
+
+def _status_of(exc: Exception) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _classify(exc: Exception) -> str:
+    status = _status_of(exc)
+    if status == 402:
+        return "模型账户余额不足（402）"
+    if status == 429:
+        return "模型接口限流（429），请稍后重试"
+    if status and status >= 500:
+        return f"模型服务端错误（{status}）"
+    return f"{type(exc).__name__}"
+
+
+async def _retry(factory, attempts: int = 3):
+    """对 402/429/5xx 做有限重试；其它异常立即抛出并给出分类信息。"""
+    last: Exception | None = None
+    for i in range(attempts):
+        try:
+            return await factory()
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            status = _status_of(exc)
+            if status not in RETRYABLE_STATUS or i == attempts - 1:
+                raise RuntimeError(f"{_classify(exc)}：{exc}") from exc
+            await asyncio.sleep(1.2 * (i + 1))
+    raise RuntimeError(str(last))
 
 
 async def stream_chat(
@@ -72,14 +111,14 @@ async def stream_chat(
     max_tokens: int | None = None,
     model: str | None = None,
 ) -> AsyncIterator[str]:
-    """Token 级流式输出，供 SSE 接口直接透传。"""
-    stream = await client().chat.completions.create(
+    """Token 级流式输出，供 SSE 接口直接透传（仅建连阶段可重试）。"""
+    stream = await _retry(lambda: client().chat.completions.create(
         model=model or settings.llm_name,
         messages=messages,
         temperature=temperature,
         max_tokens=max_tokens,
         stream=True,
-    )
+    ))
     async for chunk in stream:
         if not chunk.choices:
             continue
@@ -96,13 +135,13 @@ async def chat_with_tools(
     model: str | None = None,
 ) -> Any:
     """Function Calling：返回原始 message 对象（可能含 tool_calls）。"""
-    resp = await client().chat.completions.create(
+    resp = await _retry(lambda: client().chat.completions.create(
         model=model or settings.llm_name,
         messages=messages,
         tools=tools,
         tool_choice="auto",
         temperature=temperature,
-    )
+    ))
     return resp.choices[0].message
 
 
@@ -194,3 +233,22 @@ async def health(force: bool = False) -> dict:
         detail = f"连接失败：{type(exc).__name__}: {exc}"
     _health = (time.time(), ok, detail)
     return {"ok": ok, "detail": detail, "provider": settings.llm_provider, "model": settings.llm_name}
+
+
+_embed_health: tuple[float, dict] | None = None
+
+
+async def embedding_health(force: bool = False) -> dict:
+    global _embed_health
+    if not force and _embed_health and time.time() - _embed_health[0] < 30:
+        return _embed_health[1]
+    try:
+        vec = await embed_texts(["health check"])
+        ok = bool(vec and vec[0])
+        result = {"ok": ok, "provider": settings.embed_provider, "model": settings.embed_name,
+                  "detail": "向量接口可用" if ok else "向量接口返回空"}
+    except Exception as exc:  # noqa: BLE001
+        result = {"ok": False, "provider": settings.embed_provider, "model": settings.embed_name,
+                  "detail": f"向量接口不可用：{type(exc).__name__}: {exc}"}
+    _embed_health = (time.time(), result)
+    return result

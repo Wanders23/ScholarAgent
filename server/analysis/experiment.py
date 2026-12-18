@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import AsyncIterator
@@ -12,8 +13,7 @@ from typing import AsyncIterator
 from .. import db, llm
 from ..config import settings
 
-COLUMNS = [
-    {"key": "dataset", "label": "数据集", "hint": "训练/评测所用语料与规模"},
+COLUMNS = [    {"key": "dataset", "label": "数据集", "hint": "训练/评测所用语料与规模"},
     {"key": "metrics", "label": "评价指标", "hint": "主指标与报告口径"},
     {"key": "baselines", "label": "对比基线", "hint": "对照模型/方法"},
     {"key": "hyperparams", "label": "关键超参", "hint": "学习率、批大小、轮数、模型规模"},
@@ -48,6 +48,10 @@ JSON 结构必须为：
 
 
 # ------------------------------------------------------------------ 证据
+SCHEMA_VERSION = 2
+PROMPT_HASH = hashlib.sha1(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
+
+
 def _evidence(paper_id: str) -> tuple[str, set[int], dict[int, str]]:
     chunks = db.chunks_of(paper_id)
     by_page: dict[int, str] = {}
@@ -69,27 +73,30 @@ def _evidence(paper_id: str) -> tuple[str, set[int], dict[int, str]]:
         if score:
             scored.append((score, c))
 
-    picked = [c for _, c in sorted(scored, key=lambda x: -x[0])[:16]]
-    if len(picked) < 6:
-        # 兜底：优先覆盖实验/结果章节附近的片段
+    # 先按相关性分数累计到 9000 字，再按页码/序号排序：
+    # 避免“页码排序后再截断”把高分实验页挤掉
+    ordered = [c for _, c in sorted(scored, key=lambda x: -x[0])]
+    if len(ordered) < 6:
+        seen_ids = {id(c) for c in ordered}
         for c in chunks:
-            if c not in picked and c.get("heading") and SECTION_HINT.search(c["heading"]):
-                picked.append(c)
-            if len(picked) >= 8:
+            if id(c) not in seen_ids and c.get("heading") and SECTION_HINT.search(c["heading"]):
+                ordered.append(c)
+            if len(ordered) >= 8:
                 break
-    if not picked:
-        picked = chunks[:8]
-    picked.sort(key=lambda c: (c["page"], c["seq"]))
+    if not ordered:
+        ordered = list(chunks[:8])
 
-    parts, used = [], 0
-    for c in picked:
+    parts, picked, used = [], [], 0
+    for c in ordered:
         text = re.sub(r"\s+", " ", c["text"]).strip()[:1400]
         piece = f"[P{c['page']}]" + (f"（{c['heading']}）" if c.get("heading") else "") + f"\n{text}"
-        if used + len(piece) > 9000:
+        if used + len(piece) > 9000 and parts:
             break
         parts.append(piece)
+        picked.append(c)
         used += len(piece)
-    return "\n\n".join(parts), set(by_page), by_page
+    pairs = sorted(zip(picked, parts), key=lambda pc: (pc[0]["page"], pc[0].get("seq") or 0))
+    return "\n\n".join(piece for _, piece in pairs), set(by_page), by_page
 
 
 # ------------------------------------------------------------------ 抽取
@@ -98,8 +105,10 @@ def _parse_json(text: str) -> dict | None:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         return None
+    body = text[start:end + 1]
+    body = re.sub(r",\s*([}\]])", r"\1", body)  # 容忍尾逗号
     try:
-        data = json.loads(text[start:end + 1])
+        data = json.loads(body)
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
@@ -123,6 +132,8 @@ def _locate(needle: str, norm_pages: dict[int, str]) -> int | None:
 
 
 def _verify_cell(raw: dict, pages: set[int], norm_pages: dict[int, str]) -> dict:
+    if not isinstance(raw, dict):  # 模型偶尔把单元格直接输出为字符串
+        raw = {"value": str(raw or "")}
     value = str((raw or {}).get("value") or "").strip()
     quote = str((raw or {}).get("quote") or "").strip().strip('"“”')
     try:
@@ -169,6 +180,8 @@ async def extract_one(paper: dict) -> dict:
 
     fields = {k: _verify_cell(data.get(k) or {}, pages, norm_pages) for k in KEYS}
     return {
+        "schema_version": SCHEMA_VERSION,
+        "prompt_hash": PROMPT_HASH,
         "chunk_count": int(paper.get("chunk_count") or 0),
         "model": settings.llm_name,
         "created_at": db.now(),
@@ -180,7 +193,11 @@ async def extract_one(paper: dict) -> dict:
 def _row(paper: dict, cached: dict | None) -> dict:
     payload = (cached or {}).get("payload") or {}
     fields = payload.get("fields") or {}
-    stale = bool(cached) and int(payload.get("chunk_count") or -1) != int(paper.get("chunk_count") or 0)
+    stale = bool(cached) and (
+        int(payload.get("chunk_count") or -1) != int(paper.get("chunk_count") or 0)
+        or int(payload.get("schema_version") or 0) != SCHEMA_VERSION
+        or payload.get("prompt_hash") != PROMPT_HASH
+    )
     return {
         "paper_id": paper["id"],
         "title": paper.get("title") or paper.get("filename"),
