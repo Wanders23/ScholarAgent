@@ -398,6 +398,7 @@ const Reader = window.Reader = {
       await SA.stream('/api/translate/aligned',
         { paper_id: this.paper.id, page, target }, (ev) => {
           if (ev.type === 'source') this.paintDualSource(sec, ev.segments, ev.truncated);
+          else if (ev.type === 'batch') this.paintDualBatch(sec, ev.start, ev.translations);
           else if (ev.type === 'done') this.paintDual(sec, ev.translations || [], ev.complete);
           else if (ev.type === 'error') this.dualError(sec, ev.message);
         });
@@ -416,6 +417,24 @@ const Reader = window.Reader = {
       </div>`).join('')
       + (truncated ? '<div class="hint">该页段落较多，仅对前若干段做对照。</div>' : '');
     sec.querySelector('.dual-page-state').textContent = `已提取 ${sec._src.length} 段，翻译中…`;
+  },
+
+  paintDualBatch(sec, start, translations) {
+    if (!sec._src) return;
+    (translations || []).forEach((text, i) => {
+      const row = sec.querySelector(`.dual-row[data-i="${start + i}"]`);
+      if (!row) return;
+      const dst = row.querySelector('.dual-dst');
+      dst.classList.remove('pending');
+      if (text) {
+        dst.textContent = text;
+      } else {
+        dst.textContent = '本段未返回译文';
+        dst.classList.add('missing');
+      }
+    });
+    sec.querySelector('.dual-page-state').textContent =
+      `已提取 ${sec._src.length} 段，翻译中…`;
   },
 
   paintDual(sec, translations, complete) {

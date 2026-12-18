@@ -456,6 +456,10 @@ const Graph = {
     try {
       await SA.stream('/api/graph/survey', {}, (ev) => {
         if (ev.type === 'token') { text += ev.text; out.innerHTML = SA.md(text); }
+        if (ev.type === 'guard' && ev.issues) {
+          out.insertAdjacentHTML('beforeend',
+            `<div class="hint">${ev.issues.map((i) => SA.esc(i.message)).join('；')}</div>`);
+        }
         if (ev.type === 'error') out.innerHTML = `<span class="hint">${SA.esc(ev.message)}</span>`;
       });
     } catch (e) { out.innerHTML = `<span class="hint">生成失败：${SA.esc(e.message)}</span>`; }
@@ -552,6 +556,13 @@ const Writing = {
         if (ev.type === 'token') { text += ev.text; out.innerHTML = SA.md(text); out.scrollTop = out.scrollHeight; }
         if (ev.type === 'status') chip.textContent = ev.message;
         if (ev.type === 'refs') this.applyCitationCheck(ev);
+        if (ev.type === 'guard') chip.textContent = ev.message;
+        if (ev.type === 'done' && ev.answer) {
+          text = ev.answer;
+          out.innerHTML = SA.md(text);
+          this.linkCitations(out);
+          chip.textContent = '已完成';
+        }
         if (ev.type === 'error') { out.innerHTML = `<span class="hint">${SA.esc(ev.message)}</span>`; }
       });
       if (!chip.textContent.startsWith('引用')) chip.textContent = '已完成';
@@ -917,12 +928,14 @@ const Compare = {
           this.render();
         } else if (ev.type === 'error') {
           prog.insertAdjacentHTML('beforeend', `<div class="hint err">${SA.esc(ev.message)}</div>`);
+          SA.toast(`抽取失败：${ev.message}`, 'error');
         }
       });
       prog.insertAdjacentHTML('beforeend', '<div class="hint">抽取流程结束</div>');
       await this.load();
     } catch (e) {
       prog.insertAdjacentHTML('beforeend', `<div class="hint err">抽取失败：${SA.esc(e.message)}</div>`);
+      SA.toast(`抽取失败：${e.message}`, 'error');
     } finally {
       this.busy = false;
       btns.forEach((b) => { b.disabled = false; });
