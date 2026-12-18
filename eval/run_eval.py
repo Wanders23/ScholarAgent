@@ -56,14 +56,15 @@ def resolve_ids(titles: list[str], mapping: dict[str, str]) -> list[str]:
 
 
 def is_refusal(text: str) -> bool:
-    """判定拒答：开头即声明“找不到依据”的，即使后文附带引用片段也算拒答；
-    先给出实质回答、末尾再补一句“未提及/未给出”的说明，不算拒答。"""
+    """判定拒答：整体在说“找不到依据”的算拒答（即使附带 [S#] 说明检索过）。
+    但若开头声明不足、随后又给出表格/分点等可核验的实质内容，则算“部分回答”，不计拒答。"""
     t = (text or "").strip()
     if not t:
         return False
-    if REFUSAL_RE.search(t[:60]):
-        return True
-    return bool(REFUSAL_RE.search(t)) and not re.search(r"\[S\d", t)
+    if not REFUSAL_RE.search(t[:60]):
+        return bool(REFUSAL_RE.search(t)) and not re.search(r"\[S\d", t)
+    substantive = ("|" in t) or ("可确认" in t) or ("以下是" in t) or ("如下" in t) or len(t) > 400
+    return not substantive
 
 
 async def run_ours(q: dict, ids: list[str]) -> dict:
@@ -279,7 +280,7 @@ def write_report(payloads: list[dict], ablations: list[dict] | None = None) -> P
     lines += ["", "## 4. 复现命令", "",
               "```bash", "python eval/build_dataset.py",
               "python eval/run_eval.py --mode all --report",
-              "python eval/run_eval.py --mode ours --ablation --limit 30",
+              "python eval/run_eval.py --mode ours --ablation --ablation-limit 0",
               "```", ""]
     path = EVAL_DIR / "report.md"
     path.write_text("\n".join(lines), encoding="utf-8")
