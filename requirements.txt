@@ -1,31 +1,32 @@
 # ============================================================
 # ScholarAgent 运行依赖（Python 3.11+，推荐 3.12/3.13）
 # 安装：pip install -r requirements.txt
+# 版本锁定为已验证组合，避免复现环境漂移
 # ============================================================
 
-# --- Web 服务（前后端分离：FastAPI 提供 REST + SSE）---
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-python-multipart>=0.0.9
-jinja2>=3.1.0
+# --- Web 服务（FastAPI：REST + SSE）---
+fastapi==0.168.0
+uvicorn[standard]==0.54.0
+python-multipart==0.0.33
 
 # --- 大模型 / 向量 ---
-openai>=1.40.0            # OpenAI 兼容客户端，同时驱动 Ollama / DeepSeek 等
-chromadb>=1.0.0           # 向量数据库（Dense 检索）
-numpy>=1.26.0
-pandas>=2.2.0             # CSV 数据可视化
+openai==3.46.0            # OpenAI 兼容客户端，同时驱动 Ollama / DeepSeek
+chromadb==1.5.9           # 向量数据库（Dense 检索）
+numpy==2.5.4
+pandas==3.1.1             # CSV 数据可视化
+scipy==1.18.1             # 图谱与统计计算
 
 # --- 文档解析与图计算 ---
-pymupdf>=1.24.0           # PDF 渲染、文本/版面/表格抽取
-networkx>=3.2.0           # 引用图谱 PageRank / HITS / 社区发现
-python-docx>=1.1.0        # 写作草稿导出 Word
+pymupdf==2.1              # PDF 渲染、版面/表格/文本抽取
+networkx==3.7             # 引用图谱 PageRank / HITS / 社区发现
+python-docx==1.2.0        # 写作草稿导出 Word
 
 # --- 工具与配置 ---
-pydantic>=2.7.0
-pydantic-settings>=2.3.0
-httpx>=0.27.0             # arXiv API / PDF 下载
-mmh3>=4.1.0               # SimHash 语义指纹（去重）
+pydantic==2.14.2
+pydantic-settings==2.16.2
+httpx==0.28.1             # arXiv API / PDF 下载
+mmh3==5.3.1               # SimHash 语义指纹（版本去重）
 
-# --- 可选：本地 Tesseract OCR ---
-# pytesseract>=0.3.10
-# pillow>=10.0.0
+# --- 可选：本地 Tesseract OCR（扫描件）---
+# pytesseract==0.3.13
+# pillow==13.0.0
