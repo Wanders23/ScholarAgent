@@ -55,6 +55,172 @@ async def outline_stream(topic: str) -> AsyncIterator[dict]:
     yield {"type": "done"}
 
 
+DRAFT_PROMPT = """你是学术写作助手。请基于本地文献证据，写一篇中文论文草稿（Markdown）：
+# 标题
+## 摘要（150-200 字）
+## 1 引言
+## 2 相关工作
+## 3 方法
+## 4 实验与分析
+## 5 结论与展望
+要求：
+1. 正文关键论断必须用 [n] 标注来源，n 只能来自“允许引用的文献列表”；
+2. 不得编造实验数据、指标、论文或引用；证据不足处写“（文献中未给出）”；
+3. 不要输出参考文献列表，系统会自动追加本地真实条目；
+4. 语言学术化，总长度 900-1400 字。"""
+
+
+def _ready_papers(paper_ids: list[str] | None = None) -> list[dict]:
+    papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
+    if paper_ids:
+        order = {pid: i for i, pid in enumerate(paper_ids)}
+        papers = sorted([p for p in papers if p["id"] in order], key=lambda p: order[p["id"]])
+    return papers
+
+
+def _ref_entry(i: int, p: dict) -> str:
+    authors = (p.get("authors") or "作者未知").split(",")[0].strip()
+    venue = p.get("venue") or "arXiv"
+    return f"[{i}] {authors}. {p.get('title') or p.get('filename')}. {venue}, {p.get('year') or '年份未知'}."
+
+
+async def draft_stream(topic: str, paper_ids: list[str] | None = None) -> AsyncIterator[dict]:
+    topic = (topic or "").strip()
+    if not topic:
+        yield {"type": "error", "message": "请先填写研究主题"}
+        return
+    papers = _ready_papers(paper_ids)
+    if not papers:
+        yield {"type": "error", "message": "文献库中没有已就绪的文献，无法生成有依据的草稿"}
+        return
+
+    yield {"type": "status", "message": "检索本地文献证据…"}
+    try:
+        hits = await hybrid.retrieve(topic, k=8, paper_ids=[p["id"] for p in papers] or None)
+    except Exception:  # noqa: BLE001
+        hits = []
+    context = hybrid.context_block(hits, max_chars=8000)
+    if not context:
+        context = "\n\n".join(
+            f"《{p.get('title')}》摘要：{(p.get('abstract') or '')[:400]}" for p in papers)
+    refs = [{"index": i, "title": p.get("title"), "authors": p.get("authors"),
+             "year": p.get("year"), "venue": p.get("venue"), "id": p.get("id")}
+            for i, p in enumerate(papers, start=1)]
+    ref_text = "\n".join(_ref_entry(r["index"], p) for r, p in zip(refs, papers))
+    yield {"type": "refs", "refs": refs}
+
+    messages = [
+        {"role": "system", "content": DRAFT_PROMPT},
+        {"role": "user", "content": f"研究主题：{topic}\n\n【本地文献证据】\n{context}\n\n"
+                                    f"【允许引用的文献列表】\n{ref_text}"},
+    ]
+    yield {"type": "status", "message": f"基于 {len(hits)} 个片段写作中…"}
+    full = ""
+    async for tok in llm.stream_chat(messages, temperature=0.35):
+        full += tok
+        yield {"type": "token", "text": tok}
+
+    valid = {i for i in range(1, len(papers) + 1)}
+    cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
+    invalid = sorted(cited - valid)
+    removed = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        if int(m.group(1)) in valid:
+            return m.group(0)
+        removed += 1
+        return ""
+
+    full = re.sub(r"\[(\d+)\]", repl, full).strip()
+    cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
+    references = "\n\n## 参考文献\n" + "\n".join(
+        _ref_entry(r["index"], p) for r, p in zip(refs, papers))
+    answer = full + references
+    yield {
+        "type": "guard",
+        "citations": sorted(cited),
+        "invalid": invalid,
+        "removed": removed,
+        "message": (f"已移除 {removed} 个不存在于文献库的引用" if removed else "引用全部可溯源"),
+    }
+    yield {"type": "done", "answer": answer, "refs": refs,
+           "citations": sorted(cited), "invalid": invalid}
+
+
+def export_document(topic: str, markdown: str, fmt: str = "md") -> tuple[bytes, str, str]:
+    markdown = (markdown or "").strip()
+    if fmt == "tex":
+        return _markdown_to_tex(topic, markdown).encode("utf-8"), "application/x-tex; charset=utf-8", "tex"
+    if fmt == "docx":
+        return (_markdown_to_docx(markdown),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
+    return markdown.encode("utf-8"), "text/markdown; charset=utf-8", "md"
+
+
+def _markdown_to_tex(topic: str, markdown: str) -> str:
+    def inline(s: str) -> str:
+        s = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", s)
+        s = re.sub(r"`([^`]+)`", r"\\texttt{\1}", s)
+        s = s.replace("&", r"\&").replace("%", r"\%").replace("#", r"\#").replace("_", r"\_")
+        return s
+
+    body, in_list = [], False
+    for raw in markdown.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = re.match(r"^(#+)\s*(.+)$", line)
+        if m:
+            if in_list:
+                body.append("\\end{itemize}")
+                in_list = False
+            level = min(len(m.group(1)), 3)
+            cmd = ["section", "subsection", "subsubsection"][level - 1]
+            body.append(f"\\{cmd}{{{inline(m.group(2))}}}")
+        elif re.match(r"^[-*]\s+", line):
+            if not in_list:
+                body.append("\\begin{itemize}")
+                in_list = True
+            item = re.sub(r"^[-*]\s+", "", line)
+            body.append("  \\item " + inline(item))
+        else:
+            body.append(inline(line) + "\n")
+    if in_list:
+        body.append("\\end{itemize}")
+    title = inline(topic or "论文草稿")
+    return ("\\documentclass[11pt]{ctexart}\n\\usepackage[margin=2.5cm]{geometry}\n"
+            "\\usepackage{hyperref}\n\\title{" + title + "}\n\\date{}\n\\begin{document}\n"
+            "\\maketitle\n" + "\n".join(body) + "\n\\end{document}\n")
+
+
+def _markdown_to_docx(markdown: str) -> bytes:
+    from docx import Document
+
+    doc = Document()
+    in_code = False
+    for raw in markdown.splitlines():
+        line = raw.rstrip()
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not line.strip():
+            if in_code:
+                doc.add_paragraph(line)
+            continue
+        m = re.match(r"^(#+)\s*(.+)$", line.strip())
+        if m:
+            doc.add_heading(re.sub(r"\*\*(.+?)\*\*", r"\1", m.group(2)), level=min(len(m.group(1)), 4))
+            continue
+        if re.match(r"^[-*]\s+", line.strip()):
+            doc.add_paragraph(re.sub(r"^[-*]\s+", "", line.strip()), style="List Bullet")
+            continue
+        doc.add_paragraph(re.sub(r"\*\*(.+?)\*\*", r"\1", line.strip()))
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 DIAGRAM_PROMPTS = {
     "mermaid": "生成 Mermaid 流程图（graph TD 或 flowchart LR）。只输出 mermaid 代码，不要解释，节点文字使用中文。",
     "graphviz": "生成 Graphviz DOT 代码。只输出 dot 代码，节点文字使用中文，包含 rankdir 与节点样式。",

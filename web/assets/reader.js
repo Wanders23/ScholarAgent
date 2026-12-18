@@ -13,11 +13,9 @@ const Reader = window.Reader = {
   refs: [],
   toc: [],
   textCache: {},
-  trCache: {},
   reading: false,
   _token: 0,
   _sel: '',
-  _dualGuard: false,
 
   async load(paper) {
     this.paper = paper;
@@ -81,6 +79,7 @@ const Reader = window.Reader = {
       const scale = this.fit ? Math.min(avail / base.width, 2.6) : this.zoom;
       this.scale = scale;
       const viewport = page.getViewport({ scale });
+      this._viewport = viewport;
       const canvas = document.getElementById('pdfCanvas');
       const ctx = canvas.getContext('2d');
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -108,6 +107,7 @@ const Reader = window.Reader = {
         }).promise;
       }
       this.decorateCitations();
+      if (this._pendingBox) this.drawHighlight(this._pendingBox);
 
       document.getElementById('pageInput').value = this.page;
       document.getElementById('zoomLabel').textContent = `${Math.round(scale * 100 / 1.2)}%`;
@@ -143,6 +143,29 @@ const Reader = window.Reader = {
     this.page = n;
     if (this.dual) this.scrollDualTo(n);
     else this.renderPage();
+  },
+
+  highlight(bbox) {
+    if (!bbox) return;
+    this._pendingBox = bbox;
+    this.drawHighlight(bbox);
+  },
+
+  drawHighlight(bbox) {
+    const wrap = document.getElementById('pdfPageWrap');
+    if (!wrap) return;
+    wrap.querySelector('.bbox-hit')?.remove();
+    if (!this._viewport) return;
+    const s = this._viewport.scale;
+    const box = document.createElement('div');
+    box.className = 'bbox-hit';
+    box.style.left = `${bbox[0] * s}px`;
+    box.style.top = `${bbox[1] * s}px`;
+    box.style.width = `${Math.max(10, (bbox[2] - bbox[0]) * s)}px`;
+    box.style.height = `${Math.max(10, (bbox[3] - bbox[1]) * s)}px`;
+    wrap.appendChild(box);
+    setTimeout(() => box.classList.add('fade'), 6000);
+    setTimeout(() => box.remove(), 9000);
   },
 
   /* ---------------- 目录 / 引用 / 元数据 ---------------- */
@@ -311,7 +334,7 @@ const Reader = window.Reader = {
     }
   },
 
-  /* ---------------- 双语对照 ---------------- */
+  /* ---------------- 段落同频对照 ---------------- */
   toggleDual() {
     this.dual = !this.dual;
     document.getElementById('readerPanes').classList.toggle('hidden', this.dual);
@@ -321,88 +344,140 @@ const Reader = window.Reader = {
     else this.renderPage();
   },
 
-  renderDual() {
-    const left = document.getElementById('dualLeft');
-    const right = document.getElementById('dualRight');
-    const limit = Math.min(this.pages, 40);
-    left.innerHTML = '';
-    right.innerHTML = '';
-    for (let p = 1; p <= limit; p += 1) {
-      const img = document.createElement('img');
-      img.src = `/api/papers/${this.paper.id}/pages/${p}.png?dpr=1.5`;
-      img.loading = 'lazy';
-      img.dataset.page = p;
-      left.appendChild(img);
-
-      const block = document.createElement('div');
-      block.className = 'dual-block';
-      block.dataset.page = p;
-      block.innerHTML = `<div class="dual-page-tag">第 ${p} 页</div><div class="hint">滚动到此处自动翻译…</div>`;
-      right.appendChild(block);
-    }
-    if (this.pages > limit) {
-      right.insertAdjacentHTML('beforeend',
-        `<div class="hint">长文档模式下仅加载前 ${limit} 页，可在单页模式翻页翻译其余页面。</div>`);
-    }
-    this.observeDual();
-    this.bindDualScroll();
-    this.scrollDualTo(this.page);
+  dualTarget() {
+    return document.getElementById('dualTarget').value;
   },
 
-  observeDual() {
+  renderDual() {
+    const body = document.getElementById('dualBody');
+    body.innerHTML = '';
+    this._dualLimit = Math.min(this.pages || 1, 40);
     if (this._dualObserver) this._dualObserver.disconnect();
-    const right = document.getElementById('dualRight');
     this._dualObserver = new IntersectionObserver((entries) => {
       entries.forEach((en) => {
-        if (en.isIntersecting) {
-          const p = Number(en.target.dataset.page);
-          document.getElementById('dualStatus').textContent = `第 ${p} 页`;
-          this.loadDualTranslation(p);
-        }
+        if (en.isIntersecting) this.loadDualPage(Number(en.target.dataset.page));
       });
-    }, { root: right, rootMargin: '120px 0px', threshold: 0.01 });
-    right.querySelectorAll('.dual-block').forEach((b) => this._dualObserver.observe(b));
+    }, { root: body, rootMargin: '320px 0px', threshold: 0.01 });
+    this.appendDualPages(1, this._dualLimit);
+    this.bindDualPageTrack();
+    this.scrollDualTo(this.page || 1);
   },
 
-  async loadDualTranslation(page) {
-    const block = document.querySelector(`#dualRight .dual-block[data-page="${page}"]`);
-    if (!block || block.dataset.done) return;
-    block.dataset.done = '1';
-    const target = document.getElementById('trTarget').value;
-    const key = `${this.paper.id}:${page}:${target}`;
-    if (this.trCache[key]) { block.innerHTML = SA.md(this.trCache[key]); return; }
-    block.dataset.done = '';
+  appendDualPages(from, to) {
+    const body = document.getElementById('dualBody');
+    const more = body.querySelector('.dual-more');
+    if (more) more.remove();
+    for (let p = from; p <= to; p += 1) {
+      const sec = document.createElement('section');
+      sec.className = 'dual-page-section';
+      sec.dataset.page = p;
+      sec.innerHTML = `<div class="dual-page-head">
+          <span>第 ${p} 页</span><span class="dual-page-state">待翻译</span></div>
+        <div class="dual-rows"><div class="hint">滚动到此处自动对照翻译…</div></div>`;
+      body.appendChild(sec);
+      this._dualObserver.observe(sec);
+    }
+    if (to >= (this.pages || 1)) return;
+    const box = document.createElement('div');
+    box.className = 'dual-more';
+    box.innerHTML = `<button class="ghost-sm">加载后续页面（剩余 ${(this.pages || 1) - to} 页）</button>`;
+    body.appendChild(box);
+    box.querySelector('button').onclick = () => {
+      const next = Math.min(to + 40, this.pages || 1);
+      this.appendDualPages(to + 1, next);
+    };
+  },
+
+  async loadDualPage(page) {
+    const sec = document.querySelector(`#dualBody .dual-page-section[data-page="${page}"]`);
+    if (!sec || sec.dataset.state) return;
+    sec.dataset.state = 'loading';
+    sec.querySelector('.dual-page-state').textContent = '翻译中…';
+    const target = this.dualTarget();
     try {
-      const res = await SA.post('/api/translate/page', { paper_id: this.paper.id, page, target });
-      this.trCache[key] = res.translation;
-      block.innerHTML = SA.md(res.translation);
-      block.dataset.done = '1';
+      await SA.stream('/api/translate/aligned',
+        { paper_id: this.paper.id, page, target }, (ev) => {
+          if (ev.type === 'source') this.paintDualSource(sec, ev.segments, ev.truncated);
+          else if (ev.type === 'done') this.paintDual(sec, ev.translations || [], ev.complete);
+          else if (ev.type === 'error') this.dualError(sec, ev.message);
+        });
     } catch (e) {
-      block.innerHTML = `<div class="hint">第 ${page} 页翻译失败：${SA.esc(e.message)}</div>`;
+      this.dualError(sec, e.message);
     }
   },
 
-  bindDualScroll() {
-    if (this._dualBound) return;
-    this._dualBound = true;
-    const left = document.getElementById('dualLeft');
-    const right = document.getElementById('dualRight');
-    const sync = (src, dst) => {
-      src.addEventListener('scroll', () => {
-        if (this._dualGuard) return;
-        this._dualGuard = true;
-        const ratio = src.scrollTop / Math.max(1, src.scrollHeight - src.clientHeight);
-        dst.scrollTop = ratio * Math.max(0, dst.scrollHeight - dst.clientHeight);
-        requestAnimationFrame(() => { this._dualGuard = false; });
-      });
+  paintDualSource(sec, segments, truncated) {
+    sec._src = segments || [];
+    const rows = sec.querySelector('.dual-rows');
+    rows.innerHTML = sec._src.map((src, i) => `
+      <div class="dual-row" data-i="${i}">
+        <div class="dual-src">${SA.esc(src)}</div>
+        <div class="dual-dst pending">翻译中…</div>
+      </div>`).join('')
+      + (truncated ? '<div class="hint">该页段落较多，仅对前若干段做对照。</div>' : '');
+    sec.querySelector('.dual-page-state').textContent = `已提取 ${sec._src.length} 段，翻译中…`;
+  },
+
+  paintDual(sec, translations, complete) {
+    if (!sec._src) return;
+    sec.querySelectorAll('.dual-row').forEach((row, i) => {
+      const dst = row.querySelector('.dual-dst');
+      const text = translations[i];
+      dst.classList.remove('pending');
+      if (text) {
+        dst.textContent = text;
+      } else {
+        dst.textContent = '本段未返回译文';
+        dst.classList.add('missing');
+      }
+    });
+    sec.dataset.state = 'done';
+    sec.querySelector('.dual-page-state').textContent =
+      `${sec._src.length} 段 · ${complete ? '已对齐' : '部分缺失'}`;
+  },
+
+  dualError(sec, message) {
+    sec.dataset.state = '';
+    sec.querySelector('.dual-page-state').textContent = '失败';
+    sec.querySelector('.dual-rows').innerHTML =
+      `<div class="hint">${SA.esc(message || '翻译失败')}</div>
+       <button class="ghost-sm dual-retry">重试本页</button>`;
+    sec.querySelector('.dual-retry').onclick = () => {
+      sec.dataset.state = '';
+      sec.querySelector('.dual-rows').innerHTML = '<div class="hint">重试中…</div>';
+      this.loadDualPage(Number(sec.dataset.page));
     };
-    sync(left, right);
-    sync(right, left);
+  },
+
+  bindDualPageTrack() {
+    if (this._dualTrackBound) return;
+    this._dualTrackBound = true;
+    const body = document.getElementById('dualBody');
+    let raf = null;
+    body.addEventListener('scroll', () => {
+      if (!this.dual || raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = null;
+        const top = body.getBoundingClientRect().top;
+        let current = this.page;
+        body.querySelectorAll('.dual-page-section').forEach((sec) => {
+          if (sec.getBoundingClientRect().top - top <= 90) current = Number(sec.dataset.page);
+        });
+        if (current !== this.page) {
+          this.page = current;
+          document.getElementById('pageInput').value = current;
+          document.getElementById('dualStatus').textContent = `第 ${current} 页`;
+        }
+      });
+    });
   },
 
   scrollDualTo(page) {
-    const left = document.querySelector(`#dualLeft img[data-page="${page}"]`);
-    if (left) left.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const sec = document.querySelector(`#dualBody .dual-page-section[data-page="${page}"]`);
+    if (!sec) return;
+    sec.scrollIntoView({ block: 'start' });
+    document.getElementById('dualStatus').textContent = `第 ${page} 页`;
+    this.loadDualPage(page);
   },
 
   /* ---------------- 划词翻译浮层 ---------------- */
@@ -447,9 +522,14 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('dualToggle').onclick = () => Reader.toggleDual();
   document.getElementById('refsToggle').onclick = () => Reader.switchSideTab('refs');
   document.getElementById('translatePageBtn').onclick = () => Reader.translateCurrentPage();
-  document.getElementById('trTarget').onchange = () => {
+  document.getElementById('trTarget').onchange = (e) => {
+    document.getElementById('dualTarget').value = e.target.value;
     if (Reader.dual) Reader.renderDual();
     else Reader.translateCurrentPage();
+  };
+  document.getElementById('dualTarget').onchange = (e) => {
+    document.getElementById('trTarget').value = e.target.value;
+    if (Reader.dual) Reader.renderDual();
   };
   document.querySelectorAll('.side-tabs button').forEach((b) => {
     b.onclick = () => Reader.switchSideTab(b.dataset.tab);

@@ -77,19 +77,66 @@ async def retrieve(
         hits = balanced or hits
 
     hits = hits[: max(k * 2, k + 4)]
-    for h in hits:
-        _attach_paper(h)
+    hits = [h for h in hits if _attach_paper(h)]
+    _attach_anchor(hits)
 
     if (rerank if rerank is not None else settings.rerank == "llm") and len(hits) > 1:
         hits = await _llm_rerank(query, hits)
-    return hits[:k]
+    hits = hits[:k]
+    _expand_context(hits)
+    return hits
 
 
-def _attach_paper(hit: dict) -> None:
+def _chunk_seq(hit: dict) -> int | None:
+    try:
+        return int(str(hit.get("chunk_id") or "").rsplit(":", 1)[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def _attach_anchor(hits: list[dict]) -> None:
+    """补齐块级元信息：bbox 物理锚点、章节标题、块序号（chunk_id 为 paper:seq）。"""
+    for h in hits:
+        seq = _chunk_seq(h)
+        m = db.chunk_by_seq(h["paper_id"], seq) if seq is not None else None
+        if m:
+            h["bbox"] = m.get("bbox")
+            h["heading"] = h.get("heading") or m.get("heading") or ""
+            h["seq"] = m.get("seq", seq)
+
+
+def _expand_context(hits: list[dict], max_chars: int = 1800) -> None:
+    """父子块/邻块上下文扩展：把命中块的相邻块一并交给模型，避免硬切断裂语义。"""
+    cache: dict[str, list[dict]] = {}
+    for h in hits:
+        pid = h["paper_id"]
+        if pid not in cache:
+            cache[pid] = db.chunks_of(pid)
+        chunks = cache[pid]
+        seq = h.get("seq", _chunk_seq(h))
+        idx = next((i for i, c in enumerate(chunks) if c.get("seq") == seq), None)
+        if idx is None:
+            h["context"] = h["text"]
+            continue
+        parts, total = [], 0
+        for c in chunks[max(0, idx - 1): idx + 2]:
+            text = re.sub(r"\s+", " ", c["text"]).strip()
+            if parts and total + len(text) > max_chars:
+                break
+            parts.append(text)
+            total += len(text)
+        h["context"] = "\n\n".join(parts) or h["text"]
+
+
+def _attach_paper(hit: dict) -> bool:
+    """补论文元信息；归档/删除版本残留在向量库里的命中直接丢弃。"""
     p = db.get_paper(hit["paper_id"])
-    hit["paper_title"] = (p or {}).get("title") or hit["paper_id"]
-    hit["paper_year"] = (p or {}).get("year") or ""
+    if not p or not p.get("is_latest", 1) or p["status"] not in ("ready", "indexing"):
+        return False
+    hit["paper_title"] = p.get("title") or hit["paper_id"]
+    hit["paper_year"] = p.get("year") or ""
     hit["label"] = f"{hit['paper_title']} · P{hit['page']}"
+    return True
 
 
 async def _llm_rerank(query: str, hits: list[dict]) -> list[dict]:
@@ -122,7 +169,7 @@ def context_block(hits: list[dict], max_chars: int = 6000) -> str:
     """把检索结果组装成带编号的上下文，供问答/写作复用。"""
     parts, used = [], 0
     for i, h in enumerate(hits, start=1):
-        text = re.sub(r"\s+", " ", h["text"]).strip()
+        text = re.sub(r"\s+", " ", h.get("context") or h["text"]).strip()
         piece = f"[S{i}] 《{h['paper_title']}》第 {h['page']} 页"
         if h.get("heading"):
             piece += f" · {h['heading']}"

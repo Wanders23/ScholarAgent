@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ScholarAgent · 意图驱动的全流程科研助手</title>
-<link rel="stylesheet" href="/assets/app.css?v=20261213a">
+<link rel="stylesheet" href="/assets/app.css?v=20261213k">
 <script src="/vendor/pdf.min.js"></script>
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/echarts.min.js"></script>
@@ -52,6 +52,7 @@
       <nav class="tabs" id="navTabs">
         <button data-view="reader" class="active">阅读</button>
         <button data-view="chat">问答</button>
+        <button data-view="compare">对比</button>
         <button data-view="graph">图谱</button>
         <button data-view="writing">写作</button>
         <button data-view="viz">数据</button>
@@ -90,7 +91,7 @@
               <button id="fitWidth" class="ghost-sm">适宽</button>
             </div>
             <div class="tb-group">
-              <button id="dualToggle" class="ghost-sm">双语对照</button>
+              <button id="dualToggle" class="ghost-sm">对照阅读</button>
               <button id="refsToggle" class="ghost-sm">参考文献</button>
             </div>
           </div>
@@ -130,12 +131,16 @@
 
           <div class="dual-panes hidden" id="dualPanes">
             <div class="dual-col">
-              <div class="dual-head">原文版面</div>
-              <div class="dual-scroll" id="dualLeft"></div>
-            </div>
-            <div class="dual-col">
-              <div class="dual-head">中文译文 <span class="dual-status" id="dualStatus"></span></div>
-              <div class="dual-scroll" id="dualRight"></div>
+              <div class="dual-head">
+                <span>段落同频对照 <span class="dual-status" id="dualStatus"></span></span>
+                <div class="dual-tools">
+                  <select id="dualTarget">
+                    <option value="zh">英 → 中</option>
+                    <option value="en">中 → 英</option>
+                  </select>
+                </div>
+              </div>
+              <div class="dual-scroll" id="dualBody"></div>
             </div>
           </div>
         </div>
@@ -155,14 +160,38 @@
               </div>
             </div>
           </div>
+          <button class="chat-to-bottom hidden" id="chatToBottom">↓ 回到底部</button>
           <div class="composer">
-            <textarea id="chatInput" placeholder="输入问题，Enter 发送，Shift+Enter 换行…"></textarea>
+            <textarea id="chatInput" placeholder="输入问题，Enter 发送，Shift+Enter 换行…（Ctrl/⌘+K 聚焦，Esc 停止生成）"></textarea>
             <div class="composer-bar">
               <label class="switch"><input type="checkbox" id="agentMode" checked><span>Agent 模式（工具调用）</span></label>
               <select id="scopeSelect"><option value="">全部文献</option></select>
-              <span class="hint" id="chatHint">混合检索 Dense + BM25</span>
+              <span class="hint" id="chatHint" title="Enter 发送 · Shift+Enter 换行 · Ctrl/⌘+K 聚焦 · Esc 停止生成">混合检索 Dense + BM25</span>
+              <button class="ghost-sm hidden" id="stopBtn">停止</button>
               <button class="primary" id="sendBtn">发送</button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------- 实验对比 ---------------- -->
+      <section class="view" id="view-compare">
+        <div class="card compare-card">
+          <div class="card-head">
+            <h3>跨论文实验设置对比</h3>
+            <div class="card-actions">
+              <span class="chip" id="compareChip">—</span>
+              <button class="ghost-sm" id="compareExtract">抽取缺失项</button>
+              <button class="ghost-sm" id="compareRefresh">全部重抽</button>
+              <button class="ghost-sm" id="compareExport">导出 CSV</button>
+            </div>
+          </div>
+          <div class="hint" id="compareHint">
+            从正文定向取证后结构化抽取，每个单元格保留页码与原文片段；点击页码跳转阅读器对应页，悬浮可查看原文引用。
+          </div>
+          <div class="compare-progress hidden" id="compareProgress"></div>
+          <div class="compare-wrap" id="compareWrap">
+            <div class="empty-mini">加载中…</div>
           </div>
         </div>
       </section>
@@ -218,9 +247,17 @@
               <span class="chip" id="outlineChip">待生成</span>
             </div>
             <textarea id="topicInput" placeholder="研究主题，例如：基于 Agent 的长文档跨章节一致性检验"></textarea>
-            <button class="primary" id="outlineBtn">生成论文框架</button>
+            <div class="inline">
+              <button class="primary" id="outlineBtn">生成论文框架</button>
+              <button class="ghost-sm" id="draftBtn">生成完整草稿（仅本地引用）</button>
+            </div>
             <div class="markdown outline-out" id="outlineOut">
               框架中的引用编号只允许来自右侧“引用候选”，生成后会自动做越界校验。
+            </div>
+            <div class="inline hidden" id="draftActions">
+              <button class="ghost-sm" data-export="docx">导出 Word</button>
+              <button class="ghost-sm" data-export="md">导出 Markdown</button>
+              <button class="ghost-sm" data-export="tex">导出 LaTeX</button>
             </div>
           </div>
           <aside class="side-stack">
@@ -295,8 +332,8 @@
 <div class="float-btn hidden" id="floatTranslate">翻译选中</div>
 
 <script src="/vendor/mermaid.min.js"></script>
-<script src="/assets/app.js?v=20261213a"></script>
-<script src="/assets/reader.js?v=20261213a"></script>
-<script src="/assets/views.js?v=20261213a"></script>
+<script src="/assets/app.js?v=20261213k"></script>
+<script src="/assets/reader.js?v=20261213k"></script>
+<script src="/assets/views.js?v=20261213k"></script>
 </body>
 </html>

@@ -2,10 +2,12 @@
 
 图谱中节点=论文，边=引用（citing → cited，箭头指向被引文献）。
 PageRank 高 = 被领域反复引用的“基石论文”；出度高入度低 = 衍生应用型论文。
+库内论文引用了但未入库的文献，作为灰色“外部引用节点”展开，避免小库图谱过于稀疏。
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from typing import AsyncIterator
@@ -17,13 +19,88 @@ from ..rag import hybrid, text_utils as tu
 from . import citations
 
 PALETTE = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#b91c1c", "#0369a1", "#65a30d", "#db2777"]
+MAX_EXTERNAL = 30
 
 
 def _papers() -> list[dict]:
     return [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] != "error"]
 
 
-async def analyze(semantic_fallback: bool = True) -> dict:
+def _ref_year(raw: str, fallback: str = "") -> str:
+    m = re.search(r"(?<!\d)(19|20)\d{2}(?!\d)", raw or "")
+    return m.group(0) if m else (fallback or "")
+
+
+def _external_refs(papers: list[dict]) -> tuple[list[dict], list[dict]]:
+    """把库内论文引用到、但库内没有的文献展开为外部节点（按被引次数合并）。"""
+    latest = {p["id"] for p in papers}
+    all_papers = {p["id"]: p for p in db.list_papers()}
+    archived_by_title = {
+        citations.normalize(p.get("title") or ""): p
+        for p in all_papers.values() if not p.get("is_latest", 1) and p["status"] != "error"
+    }
+
+    groups: dict[str, dict] = {}
+    for ref in db.all_refs():
+        citing = all_papers.get(ref["paper_id"])
+        if not citing or citing["id"] not in latest or ref.get("matched_paper_id"):
+            continue
+        ref_arxiv = (ref.get("arxiv_id") or "").strip()
+        title = (ref.get("title") or "").strip()
+        norm_title = citations.normalize(title)
+        # 首页摘要常被误识别成参考文献，若与当前论文同 arXiv 号/同标题则视为自引
+        if ref_arxiv and ref_arxiv == (citing.get("arxiv_id") or ""):
+            continue
+        if norm_title and norm_title == citations.normalize(citing.get("title") or ""):
+            continue
+        if len(norm_title) < 8 and not ref_arxiv:
+            continue
+        key = f"arxiv:{ref_arxiv}" if ref_arxiv else f"title:{norm_title[:80]}"
+        group = groups.setdefault(key, {"refs": [], "citing": set()})
+        group["refs"].append(ref)
+        group["citing"].add(ref["paper_id"])
+
+    ranked = sorted(groups.items(), key=lambda kv: (-len(kv[1]["citing"]), -len(kv[1]["refs"])))
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    for key, group in ranked[:MAX_EXTERNAL]:
+        first = group["refs"][0]
+        raw = first.get("raw") or ""
+        title = (first.get("title") or re.sub(r"\s+", " ", raw))[:110].strip()
+        if len(title) < 15:  # 过滤只解析出 “Scale.” 之类的残缺条目
+            continue
+        ref_arxiv = (first.get("arxiv_id") or "").strip()
+        nid = "ext-" + hashlib.md5(key.encode("utf-8")).hexdigest()[:8]
+        archived = archived_by_title.get(citations.normalize(first.get("title") or ""))
+        nodes.append({
+            "id": nid,
+            "title": title,
+            "filename": "",
+            "year": _ref_year(raw, first.get("year") or ""),
+            "authors": "",
+            "arxiv_id": ref_arxiv,
+            "pages": 0,
+            "pagerank": 0.0,
+            "in_citations": len(group["citing"]),
+            "out_citations": 0,
+            "betweenness": 0.0,
+            "community": 0,
+            "role": "external",
+            "external": True,
+            "paper_id": archived["id"] if archived else None,
+        })
+        for pid in sorted(group["citing"]):
+            edges.append({
+                "source": pid,
+                "target": nid,
+                "kind": "citation",
+                "external": True,
+                "evidence": raw[:170],
+            })
+    return nodes, edges
+
+
+async def analyze(semantic_fallback: bool = True, include_external: bool = True) -> dict:
     papers = _papers()
     match = citations.match_references()
     edges = match["edges"]
@@ -41,9 +118,21 @@ async def analyze(semantic_fallback: bool = True) -> dict:
         for e in semantic_edges:
             G.add_edge(e["source"], e["target"], kind="semantic")
 
+    external_nodes: list[dict] = []
+    external_edges: list[dict] = []
+    if include_external:
+        external_nodes, external_edges = _external_refs(papers)
+
     pagerank = nx.pagerank(G) if G.number_of_nodes() else {}
     betweenness = nx.betweenness_centrality(G) if G.number_of_nodes() > 2 else {}
-    communities = _communities(G)
+
+    # 社区发现：把外部节点也纳入，才能看出它在哪个流派里被反复引用
+    C = nx.DiGraph()
+    C.add_nodes_from(G.nodes)
+    C.add_edges_from(G.edges)
+    for e in external_edges:
+        C.add_edge(e["source"], e["target"])
+    communities = _communities(C)
 
     nodes = []
     for p in papers:
@@ -63,8 +152,12 @@ async def analyze(semantic_fallback: bool = True) -> dict:
             "betweenness": round(float(betweenness.get(pid, 0.0)), 4),
             "community": communities.get(pid, 0),
             "role": role,
+            "external": False,
         })
     nodes.sort(key=lambda n: n["pagerank"], reverse=True)
+    for n in external_nodes:
+        n["community"] = communities.get(n["id"], 0)
+    nodes.extend(external_nodes)
 
     links = [{
         "source": e["source"],
@@ -74,11 +167,13 @@ async def analyze(semantic_fallback: bool = True) -> dict:
         "ref_page": e.get("ref_page"),
     } for e in edges if e["source"] in G and e["target"] in G]
     links += semantic_edges
+    links += external_edges
 
-    years = sorted({n["year"] for n in nodes if n["year"]})
+    library_nodes = [n for n in nodes if not n.get("external")]
+    years = sorted({n["year"] for n in library_nodes if n["year"]})
     timeline = []
     for y in years:
-        group = [n for n in nodes if n["year"] == y]
+        group = [n for n in library_nodes if n["year"] == y]
         timeline.append({"year": y, "papers": len(group),
                          "titles": [n["title"] for n in group][:6]})
 
@@ -86,14 +181,16 @@ async def analyze(semantic_fallback: bool = True) -> dict:
         "nodes": nodes,
         "links": links,
         "stats": {
-            "papers": len(nodes),
-            "citation_edges": len(links) - len(semantic_edges),
+            "papers": len(library_nodes),
+            "external_nodes": len(external_nodes),
+            "citation_edges": len([l for l in links if l["kind"] == "citation"]),
             "semantic_edges": len(semantic_edges),
             "matched_refs": match["matched"],
             "total_refs": match["total"],
+            "external_refs": max(0, match["total"] - match["matched"]),
             "density": round(nx.density(G), 4) if G.number_of_nodes() > 1 else 0.0,
             "communities": len({n["community"] for n in nodes}),
-            "most_cited": nodes[0]["title"] if nodes else "",
+            "most_cited": library_nodes[0]["title"] if library_nodes else "",
         },
         "timeline": timeline,
     }
@@ -151,18 +248,18 @@ async def _semantic_edges(papers: list[dict]) -> list[dict]:
 # ------------------------------------------------------------------ 综述
 async def survey_stream() -> AsyncIterator[dict]:
     data = await analyze()
-    nodes = data["nodes"]
+    nodes = [n for n in data["nodes"] if not n.get("external")]
     if not nodes:
         yield {"type": "error", "message": "文献库为空，无法生成综述。"}
         return
 
     ordered = sorted(nodes, key=lambda n: (n["year"] or "9999"))
     lines = []
-    for n in ordered:
+    for i, n in enumerate(ordered, start=1):
         p = db.get_paper(n["id"]) or {}
         lines.append(
-            f"- {n['title']}（{n['year'] or '年份未知'}，PageRank {n['pagerank']:.3f}，"
-            f"被引 {n['in_citations']} 次）：{(p.get('abstract') or '')[:220]}"
+            f"[{i}] {n['title']}（{n['year'] or '年份未知'}，PageRank {n['pagerank']:.3f}，"
+            f"被引 {n['in_citations']} 次，依据 P1 摘要）：{(p.get('abstract') or '')[:220]}"
         )
     graph_txt = "\n".join(lines)
     stats = data["stats"]
@@ -173,12 +270,18 @@ async def survey_stream() -> AsyncIterator[dict]:
         f"文献清单（按年份）：\n{graph_txt}\n\n"
         "请输出一段 400-600 字的中文领域演进综述，要求：\n"
         "1) 按时间顺序梳理技术脉络，明确指出哪些是基石论文（依据 PageRank 与被引次数）；\n"
-        "2) 说明论文之间的继承与改进关系，不要罗列无关内容；\n"
+        "2) 说明论文之间的继承与改进关系，提到具体论文时用 [n] 标注（n 与清单编号一致）；\n"
         "3) 结尾给出当前领域的技术趋势判断；\n"
         "4) 只使用上面给出的信息，不要编造未出现的论文或数据。"
     )
     async for tok in llm.stream_chat([{"role": "user", "content": prompt}], temperature=0.3):
         yield {"type": "token", "text": tok}
+
+    appendix = "\n\n### 依据（本地文献 · 页码）\n" + "\n".join(
+        f"[{i}] 《{n['title']}》（{n['year'] or '年份未知'}）P1 摘要 · PageRank {n['pagerank']:.3f}"
+        for i, n in enumerate(ordered, start=1)
+    )
+    yield {"type": "token", "text": appendix}
     yield {"type": "done", "stats": stats}
 
 
@@ -186,19 +289,19 @@ async def survey_stream() -> AsyncIterator[dict]:
 IDEA_HEAD_RE = re.compile(r"(?i)future|limitation|conclusion|discussion|outlook|展望|局限|未来")
 
 
-def _candidate_passages(paper: dict) -> list[str]:
+def _candidate_passages(paper: dict) -> list[dict]:
     chunks = db.chunks_of(paper["id"])
     picked, total = [], 0
     for c in chunks:
         if IDEA_HEAD_RE.search(c.get("heading") or "") or \
                 re.search(r"(?i)\bfuture work\b|\bfuture research\b|\blimitations?\b", c["text"]):
-            picked.append(c["text"][:900])
+            picked.append({"text": c["text"][:900], "page": c["page"]})
             total += len(c["text"])
         if total > 2600 or len(picked) >= 3:
             break
     if not picked:
         tail = chunks[-2:] if chunks else []
-        picked = [c["text"][:800] for c in tail]
+        picked = [{"text": c["text"][:800], "page": c["page"]} for c in tail]
     return picked
 
 
@@ -206,19 +309,21 @@ async def _extract_ideas(paper: dict, sem: asyncio.Semaphore) -> list[dict]:
     passages = _candidate_passages(paper)
     if not passages:
         return []
+    listing = "\n".join(f"[P{p['page']}] {p['text']}" for p in passages)
     async with sem:
         try:
             raw = await llm.json_chat(
                 "你是学术信息抽取器。只输出 JSON 数组，不要输出解释。",
                 "从以下论文片段中抽取作者明确提出的未来研究方向（Future Work），"
                 "每条不超过 40 字，最多 3 条。若没有，输出 []。\n"
-                f"论文：{paper.get('title')}\n片段：\n" + "\n".join(passages),
+                f"论文：{paper.get('title')}\n片段：\n{listing}",
             )
             items = _parse_json_list(raw)
         except Exception:  # noqa: BLE001
             return []
+    page = passages[0]["page"]
     return [{"text": str(x)[:120], "paper_id": paper["id"], "paper_title": paper.get("title"),
-             "year": paper.get("year") or ""} for x in items if str(x).strip()][:3]
+             "year": paper.get("year") or "", "page": page} for x in items if str(x).strip()][:3]
 
 
 def _parse_json_list(raw: str) -> list:

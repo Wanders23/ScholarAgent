@@ -22,8 +22,9 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db, library, llm
+from . import db, library, llm, translate
 from .agent import planner
+from .analysis import experiment
 from .config import settings
 from .external import arxiv_client
 from .graph import analysis
@@ -215,7 +216,9 @@ async def rag_answer(req: QAReq):
 
 @app.post("/api/agent/stream")
 async def agent_stream(req: QAReq):
-    return sse_response(planner.run_stream(req.question, history=req.history))
+    return sse_response(planner.run_stream(
+        req.question, history=req.history,
+        paper_ids=[req.paper_id] if req.paper_id else None))
 
 
 # ---------------------------------------------------------------- 翻译
@@ -247,6 +250,7 @@ class PageTranslateReq(BaseModel):
 
 
 _tr_cache: dict[tuple[str, int, str], str] = {}
+_align_cache: dict[tuple[str, int, str], list[str]] = {}
 
 
 @app.post("/api/translate/page")
@@ -270,6 +274,46 @@ async def translate_page(req: PageTranslateReq):
     if len(_tr_cache) > 200:
         _tr_cache.pop(next(iter(_tr_cache)))
     return {"page": req.page, "translation": translated, "cached": False}
+
+
+class AlignedReq(BaseModel):
+    paper_id: str
+    page: int
+    target: str = "zh"
+
+
+@app.post("/api/translate/aligned")
+async def translate_aligned(req: AlignedReq):
+    """段落级双语对照（SSE）：先推送原文分段，再推送按编号对齐的译文。"""
+    paper = db.get_paper(req.paper_id)
+    if not paper:
+        raise HTTPException(404, "文献不存在")
+
+    async def gen():
+        key = (req.paper_id, req.page, req.target)
+        data = library.stored_path(paper).read_bytes()
+        blocks = pdf_parser.page_blocks(data, req.page)
+        segs, truncated = translate.segments_of(blocks)
+        if not segs:
+            yield {"type": "error",
+                   "message": "该页没有可对照的文本层（可能是扫描件），请配置 OCR 后重试"}
+            return
+        yield {"type": "source", "page": req.page, "segments": segs, "truncated": truncated}
+        if key in _align_cache:
+            yield {"type": "done", "translations": _align_cache[key],
+                   "complete": True, "cached": True}
+            return
+        try:
+            translations, complete = await translate.translate_segments(segs, req.target)
+        except Exception as exc:  # noqa: BLE001
+            yield {"type": "error", "message": f"对照翻译失败：{exc}"}
+            return
+        _align_cache[key] = translations
+        if len(_align_cache) > 300:
+            _align_cache.pop(next(iter(_align_cache)))
+        yield {"type": "done", "translations": translations, "complete": complete, "cached": False}
+
+    return sse_response(gen())
 
 
 # ---------------------------------------------------------------- 图谱
@@ -296,6 +340,29 @@ class OutlineReq(BaseModel):
 @app.post("/api/writing/outline")
 async def writing_outline(req: OutlineReq):
     return sse_response(copilot.outline_stream(req.topic))
+
+
+class DraftReq(BaseModel):
+    topic: str
+    paper_ids: list[str] = []
+
+
+@app.post("/api/writing/draft")
+async def writing_draft(req: DraftReq):
+    return sse_response(copilot.draft_stream(req.topic, req.paper_ids or None))
+
+
+class ExportReq(BaseModel):
+    topic: str = ""
+    markdown: str
+    format: str = "md"
+
+
+@app.post("/api/writing/export")
+async def writing_export(req: ExportReq):
+    data, media, ext = copilot.export_document(req.topic, req.markdown, req.format)
+    return Response(content=data, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="draft.{ext}"'})
 
 
 class DiagramReq(BaseModel):
@@ -401,6 +468,23 @@ class FeedbackReq(BaseModel):
 async def feedback(req: FeedbackReq):
     db.add_feedback(req.paper_id, req.arxiv_id, req.vote, req.reason)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- 实验对比
+@app.get("/api/experiments/compare")
+async def experiments_compare(paper_ids: str = ""):
+    ids = [x for x in paper_ids.split(",") if x.strip()]
+    return experiment.compare(ids or None)
+
+
+class ExperimentReq(BaseModel):
+    paper_ids: list[str] = []
+    force: bool = False
+
+
+@app.post("/api/experiments/extract")
+async def experiments_extract(req: ExperimentReq):
+    return sse_response(experiment.extract_stream(req.paper_ids or None, force=req.force))
 
 
 # ---------------------------------------------------------------- 静态资源

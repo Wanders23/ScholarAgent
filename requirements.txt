@@ -18,6 +18,7 @@ pandas>=2.2.0             # CSV 数据可视化
 # --- 文档解析与图计算 ---
 pymupdf>=1.24.0           # PDF 渲染、文本/版面/表格抽取
 networkx>=3.2.0           # 引用图谱 PageRank / HITS / 社区发现
+python-docx>=1.1.0        # 写作草稿导出 Word
 
 # --- 工具与配置 ---
 pydantic>=2.7.0

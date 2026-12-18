@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     seq      INTEGER NOT NULL DEFAULT 0,
     heading  TEXT,
     text     TEXT NOT NULL,
+    bbox     TEXT,
     n_chars  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_paper ON chunks(paper_id, page);
@@ -85,6 +86,12 @@ CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS experiments (
+    paper_id   TEXT PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,
+    payload    TEXT NOT NULL,
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 """
 
 
@@ -112,6 +119,9 @@ def init_db() -> None:
     settings.ensure_dirs()
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(chunks)").fetchall()}
+        if "bbox" not in cols:  # 兼容旧库：补 bbox 物理锚点列
+            conn.execute("ALTER TABLE chunks ADD COLUMN bbox TEXT")
 
 
 def query(sql: str, params: Iterable[Any] = ()) -> list[dict]:
@@ -207,17 +217,43 @@ def delete_paper(pid: str) -> None:
 # ---------------------------------------------------------------- 分块
 def insert_chunks(paper_id: str, chunks: list[dict]) -> None:
     executemany(
-        "INSERT INTO chunks (paper_id, page, seq, heading, text, n_chars) VALUES (?,?,?,?,?,?)",
-        [(paper_id, c["page"], i, c.get("heading", ""), c["text"], len(c["text"]))
+        "INSERT INTO chunks (paper_id, page, seq, heading, text, bbox, n_chars) VALUES (?,?,?,?,?,?,?)",
+        [(paper_id, c["page"], i, c.get("heading", ""), c["text"],
+          json.dumps(c["bbox"], ensure_ascii=False) if c.get("bbox") else None,
+          len(c["text"]))
          for i, c in enumerate(chunks)],
     )
 
 
 def chunks_of(paper_id: str) -> list[dict]:
-    return query(
-        "SELECT id, paper_id, page, seq, heading, text FROM chunks WHERE paper_id=? ORDER BY page, seq",
+    rows = query(
+        "SELECT id, paper_id, page, seq, heading, text, bbox FROM chunks "
+        "WHERE paper_id=? ORDER BY page, seq",
         (paper_id,),
     )
+    return [dict(r, bbox=json.loads(r["bbox"]) if r.get("bbox") else None) for r in rows]
+
+
+def chunks_by_ids(ids: list[str]) -> dict[str, dict]:
+    """按 chunk id 批量取元信息，用于给检索命中补 bbox / heading。"""
+    ids = [str(i) for i in ids if str(i).isdigit()]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = query(f"SELECT id, page, seq, heading, bbox FROM chunks WHERE id IN ({marks})", ids)
+    return {str(r["id"]): dict(r, bbox=json.loads(r["bbox"]) if r.get("bbox") else None)
+            for r in rows}
+
+
+def chunk_by_seq(paper_id: str, seq: int) -> dict | None:
+    """检索侧 Chroma 的 chunk_id 为 paper_id:seq，需按 seq 回查物理锚点。"""
+    row = query_one(
+        "SELECT id, page, seq, heading, bbox FROM chunks WHERE paper_id=? AND seq=?",
+        (paper_id, int(seq)),
+    )
+    if not row:
+        return None
+    return dict(row, bbox=json.loads(row["bbox"]) if row.get("bbox") else None)
 
 
 def all_chunks() -> list[dict]:
@@ -274,6 +310,30 @@ def feedback_summary() -> dict[str, dict]:
         if key:
             out[key] = {"score": r["score"], "n": r["n"]}
     return out
+
+
+# ---------------------------------------------------------------- 实验对比表
+def save_experiment(paper_id: str, payload: dict) -> None:
+    execute(
+        "INSERT INTO experiments (paper_id, payload, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(paper_id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
+        (paper_id, json.dumps(payload, ensure_ascii=False), now()),
+    )
+
+
+def get_experiment(paper_id: str) -> dict | None:
+    row = query_one("SELECT paper_id, payload, updated_at FROM experiments WHERE paper_id=?", (paper_id,))
+    if not row:
+        return None
+    try:
+        row["payload"] = json.loads(row["payload"])
+    except (TypeError, json.JSONDecodeError):
+        row["payload"] = {}
+    return row
+
+
+def delete_experiment(paper_id: str) -> None:
+    execute("DELETE FROM experiments WHERE paper_id=?", (paper_id,))
 
 
 # ---------------------------------------------------------------- 库版本（缓存失效）

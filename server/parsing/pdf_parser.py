@@ -109,7 +109,7 @@ def _parse_sync(data: bytes, filename: str) -> ParsedPaper:
     _fill_semantics(p, doc.metadata or {})
     _drop_title_heading(p)
     p.refs = _extract_refs(doc, p.toc, p.page_texts)
-    _build_chunks(p)
+    _build_chunks(p, doc)
     return p
 
 
@@ -412,7 +412,106 @@ def _guess_ref_title(entry: str) -> str:
 
 
 # ------------------------------------------------------------------ 分块
-def _build_chunks(p: ParsedPaper) -> None:
+def _references_start_page(doc, toc: list[dict]) -> int:
+    """参考文献起始页：优先目次，其次扫描页面顶部标题，用于剔除引用区。"""
+    for h in toc:
+        if (h.get("title") or "").strip().lower().rstrip(".") in REF_HEADINGS:
+            return int(h["page"])
+    for i in range(len(doc)):
+        head = doc[i].get_text("text")[:600]
+        if re.search(r"(?im)^\s*(references|bibliography|参考文献)\s*$", head):
+            return i + 1
+    return 0
+
+
+def _page_layout_blocks(doc, page_no: int) -> list[dict]:
+    """按版面块读取一页：去页眉页脚/页码，双栏按“整栏宽块 → 左栏 → 右栏”排序。"""
+    page = doc[page_no - 1]
+    W, H = float(page.rect.width), float(page.rect.height)
+    raw: list[dict] = []
+    for b in page.get_text("blocks"):
+        if len(b) >= 7 and b[6] != 0:  # 图片块
+            continue
+        text = str(b[4] or "").strip()
+        if not text:
+            continue
+        x0, y0, x1, y1 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+        if y1 < H * 0.04 or y0 > H * 0.96:
+            continue
+        if re.fullmatch(r"[\s\d\-–—.·]+", text):
+            continue
+        raw.append({"text": text, "x0": x0, "y0": y0, "x1": x1, "y1": y1})
+    if not raw:
+        return []
+    mid = W / 2
+    left = [b for b in raw if b["x1"] <= mid + W * 0.03]
+    right = [b for b in raw if b["x0"] >= mid - W * 0.03]
+    if len(left) < 2 or len(right) < 2:
+        return sorted(raw, key=lambda b: b["y0"])
+    full = [b for b in raw if b["x1"] - b["x0"] > W * 0.72]
+    full_ids = {id(b) for b in full}
+    rest = [b for b in raw if id(b) not in full_ids]
+    left = [b for b in rest if (b["x0"] + b["x1"]) / 2 < mid]
+    right = [b for b in rest if (b["x0"] + b["x1"]) / 2 >= mid]
+    return (sorted(full, key=lambda b: b["y0"])
+            + sorted(left, key=lambda b: b["y0"])
+            + sorted(right, key=lambda b: b["y0"]))
+
+
+def _union_bbox(bbox: list[float] | None, block: dict) -> list[float]:
+    if not bbox:
+        return [round(block["x0"], 1), round(block["y0"], 1),
+                round(block["x1"], 1), round(block["y1"], 1)]
+    return [round(min(bbox[0], block["x0"]), 1), round(min(bbox[1], block["y0"]), 1),
+            round(max(bbox[2], block["x1"]), 1), round(max(bbox[3], block["y1"]), 1)]
+
+
+def _build_chunks(p: ParsedPaper, doc=None) -> None:
+    """块级分块：保留段落边界与物理 bbox，剔除参考文献区，不跨页硬切。"""
+    if doc is None or p.is_scanned:
+        _build_chunks_text(p)
+        return
+    ref_start = _references_start_page(doc, p.toc)
+    headings = sorted(p.toc, key=lambda h: h["page"])
+    chunks: list[dict] = []
+    for page_no in range(1, min(p.pages, len(doc)) + 1):
+        if ref_start and page_no >= ref_start:
+            break
+        heading = ""
+        for h in headings:
+            if h["page"] <= page_no:
+                heading = h["title"]
+            else:
+                break
+        buf: list[str] = []
+        chars = 0
+        bbox: list[float] | None = None
+
+        def flush() -> None:
+            nonlocal buf, chars, bbox
+            if buf:
+                chunks.append({"page": page_no, "heading": heading,
+                               "text": "\n\n".join(buf), "bbox": bbox})
+            buf, chars, bbox = [], 0, None
+
+        for block in _page_layout_blocks(doc, page_no):
+            text = _clean_page_text(block["text"])
+            if len(text) < 2:
+                continue
+            if chars and chars + len(text) > settings.chunk_size:
+                flush()
+            buf.append(text)
+            chars += len(text) + 2
+            bbox = _union_bbox(bbox, block)
+        flush()
+
+    if chunks:
+        p.chunks = chunks
+    else:
+        _build_chunks_text(p)
+
+
+def _build_chunks_text(p: ParsedPaper) -> None:
     chunks: list[dict] = []
     headings = sorted(p.toc, key=lambda h: h["page"])
     for page_no, text in enumerate(p.page_texts, start=1):
@@ -426,7 +525,7 @@ def _build_chunks(p: ParsedPaper) -> None:
             else:
                 break
         for piece in _pack(text, settings.chunk_size, settings.chunk_overlap):
-            chunks.append({"page": page_no, "heading": heading, "text": piece})
+            chunks.append({"page": page_no, "heading": heading, "text": piece, "bbox": None})
     p.chunks = chunks
 
 
@@ -437,6 +536,9 @@ def _clean_page_text(text: str) -> str:
         if not s:
             continue
         if re.fullmatch(r"[\d\s\-–—]+", s):  # 纯页码
+            continue
+        if re.match(r"(?i)^(preprint\.?\s*under review|under review|arxiv:\s*\d{4}\.\d{4,5}(v\d+)?|"
+                    r"all rights reserved|copyright\s*©|©\s*\d{4})", s):
             continue
         lines.append(s)
     return "\n".join(lines)
@@ -480,5 +582,22 @@ def page_text(data: bytes, page_no: int) -> str:
     try:
         idx = min(max(page_no - 1, 0), len(doc) - 1)
         return doc[idx].get_text("text")
+    finally:
+        doc.close()
+
+
+def page_blocks(data: bytes, page_no: int) -> list[str]:
+    """按版面文本块切段，供段落级双语对照使用（块顺序即阅读顺序）。"""
+    doc = fitz.open(stream=data, filetype="pdf")
+    try:
+        idx = min(max(page_no - 1, 0), len(doc) - 1)
+        out: list[str] = []
+        for block in doc[idx].get_text("blocks"):
+            if len(block) >= 7 and block[6] != 0:  # 跳过图片块
+                continue
+            text = str(block[4] or "").strip()
+            if text:
+                out.append(text)
+        return out
     finally:
         doc.close()

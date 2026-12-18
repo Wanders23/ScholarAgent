@@ -32,11 +32,12 @@ SA.post = (url, body) => fetchJSON(url, {
 SA.del = (url) => fetchJSON(url, { method: 'DELETE' });
 
 /** POST + SSE 流式读取，onEvent 收到每个 JSON 事件 */
-SA.stream = async function stream(url, body, onEvent) {
+SA.stream = async function stream(url, body, onEvent, opts = {}) {
   const resp = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
+    signal: opts.signal,
   });
   if (!resp.ok || !resp.body) {
     let msg = '';
@@ -321,6 +322,7 @@ async function checkHealth() {
 const VIEW_META = {
   reader: ['阅读', '结构化阅读 · 双语翻译 · 引用双向跳转'],
   chat: ['智能问答', 'Agent 规划 · 混合检索 · 抗幻觉溯源'],
+  compare: ['实验对比', '跨论文抽取 · 逐单元格页码溯源'],
   graph: ['引用图谱', 'PageRank 基石挖掘 · 综述 · Future Work'],
   writing: ['学术写作', '无幻觉框架 · 架构图脚本 · 引用校验'],
   viz: ['数据可视化', 'CSV → 图表 → 学术图注'],

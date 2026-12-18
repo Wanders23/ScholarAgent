@@ -78,7 +78,8 @@ flowchart LR
 1. 解析每篇 PDF 的 References 区，抽取条目、标题、年份、arXiv 号；
 2. 与库内论文按 arXiv 编号 → 标题包含 → 模糊相似度三级匹配；
 3. 以 `citing → cited` 建图，计算 PageRank（基石论文）、介数中心性（桥梁）、贪心模块度社区、年份时间线；
-4. 库内无互引时，退化为“摘要向量语义亲缘”虚线边，并在图例中明确标注，绝不伪装成引用。
+4. 库内论文引用到、但尚未入库的文献，作为灰色外部节点展开（按被引次数合并，最多 40 个），点击可一键 arXiv 入库，小库也能看清领域公因子；
+5. 库内无互引时，退化为“摘要向量语义亲缘”虚线边，并在图例中明确标注，绝不伪装成引用。
 
 ### 4. 语义去重与版本演进
 
@@ -90,7 +91,7 @@ flowchart LR
 
 - 按“平均每页字符数”识别扫描件；OCR 采用 Tesseract → 视觉大模型 → 明确失败标记三级策略，绝不伪造文本；
 - 500+ 页长文档：解析与向量化在后台任务执行，前端轮询状态；表格抽取在超长文档自动限量，避免卡死；
-- 阅读器只渲染当前页，双语模式按可视区懒加载翻译，控制内存与首屏时间。
+- 阅读器只渲染当前页；对照阅读把每页按版面文本块切段，左英右中逐段成行对齐，滚动到可视区才懒加载翻译，天然同频且控制内存与首屏时间。
 
 ### 6. 双向无损跳转
 
@@ -219,10 +220,15 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 | POST | `/api/agent/stream` | Agent 规划与工具调用（SSE） |
 | POST | `/api/translate/stream` | 划词 / 段落翻译（SSE） |
 | POST | `/api/translate/page` | 整页翻译（带缓存） |
+| POST | `/api/translate/aligned` | 段落级双语对照（SSE，逐段对齐） |
+| GET | `/api/experiments/compare` | 跨论文实验设置对比表（单元格含页码与原文证据） |
+| POST | `/api/experiments/extract` | 定向取证抽取实验设置（SSE，可强制重抽） |
 | GET | `/api/graph` | 引用图谱指标 |
 | POST | `/api/graph/survey` | 领域综述（SSE） |
 | POST | `/api/graph/future` | Future Work 去重挖掘（SSE） |
 | POST | `/api/writing/outline` | 论文框架（SSE） |
+| POST | `/api/writing/draft` | 完整草稿（SSE，仅本地引用 + 逐条校验） |
+| POST | `/api/writing/export` | 导出 Word / Markdown / LaTeX |
 | POST | `/api/writing/diagram` | Mermaid / DOT / TikZ / Matplotlib |
 | POST | `/api/viz/upload` | CSV 解析 |
 | POST | `/api/viz/chart` | 生成 ECharts 配置与复现脚本 |
@@ -291,7 +297,7 @@ chuizhi-cup/
 | 图谱 | 全连接后算 PageRank（伪引用） | 解析真实 References 并匹配库内论文 |
 | 去重 | 无 | SimHash + 向量 + 版本差异 |
 | 解析 | 仅纯文本 | 标题树 / 表格 / 参考文献 / 扫描件 / OCR 降级 |
-| 翻译 | 无联动 | 整页 + 划词 + 双语懒加载 + 引用双向跳转 |
+| 翻译 | 无联动 | 整页 + 划词 + 段落级同频对照 + 引用双向跳转 |
 | 写作 | 无 | 零编造引用框架 + 四种架构图脚本 |
 | 数据 | 无 | CSV → 交互图 → 图注 → 复现脚本 |
 | 工程 | 无 Docker / 无测试 / 无模块 | Docker、`.env`、SSE 协议、16 项冒烟测试 |
@@ -305,7 +311,7 @@ chuizhi-cup/
 - 标题 / 作者启发式抽取对特殊排版（双栏、竖排）可能需要人工校正；
 - 扫描件 OCR 需要本机 Tesseract 或配置 `VISION_MODEL`，未配置时会明确标注而不是伪造正文；
 - 引用图谱的完整性取决于 PDF 参考文献区可解析程度，未匹配条目会保留原始文本供人工确认；
-- 分块为定长窗口（默认 700 字 / 重叠 100），事实句可能被切断，个别细节不落在 Top-K 内，后续将以相邻块扩展（small-to-big）改进。
+- 分块按版面文本块（段落）切分，双栏重排、页眉页脚/参考文献区剥离，每块保留 bbox 物理锚点；检索命中时自动合并相邻块作为上下文，定长硬切的问题已消除。
 
 ---
 

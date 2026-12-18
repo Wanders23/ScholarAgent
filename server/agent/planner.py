@@ -30,14 +30,19 @@ FINAL_PROMPT = """你是 ScholarAgent。请基于上面的工具结果给出最�
 - 先给结论，再给分点依据，篇幅克制。"""
 
 
-async def run_stream(message: str, history: list[dict] | None = None) -> AsyncIterator[dict]:
+async def run_stream(message: str, history: list[dict] | None = None,
+                     paper_ids: list[str] | None = None) -> AsyncIterator[dict]:
     message = (message or "").strip()
     if not message:
         yield {"type": "error", "message": "问题不能为空"}
         return
 
-    state: dict = {"sources": []}
+    state: dict = {"sources": [], "paper_ids": paper_ids}
     messages: list[dict] = [{"role": "system", "content": PLANNER_PROMPT}]
+    if paper_ids:
+        messages.append({"role": "system",
+                         "content": "本次问答限定在用户选定的单篇文献内：search_library 只会检索该文献，"
+                                    "不得引用或比较范围外的论文；若该文献未提及，直接说明未提及。"})
     for turn in (history or [])[-6:]:
         if turn.get("role") in ("user", "assistant") and turn.get("content"):
             messages.append({"role": turn["role"], "content": str(turn["content"])[:1500]})
@@ -76,12 +81,12 @@ async def run_stream(message: str, history: list[dict] | None = None) -> AsyncIt
         # 工具调用不可用时降级为标准抗幻觉 RAG
         yield {"type": "thinking", "step": 0,
                "text": f"Function Calling 不可用（{type(exc).__name__}），降级为检索问答。"}
-        async for event in answer.answer_stream(message, history=history):
+        async for event in answer.answer_stream(message, history=history, paper_ids=paper_ids):
             yield event
         return
 
     if not used_tools:
-        async for event in answer.answer_stream(message, history=history):
+        async for event in answer.answer_stream(message, history=history, paper_ids=paper_ids):
             yield event
         return
 

@@ -68,7 +68,8 @@ async def main() -> None:
     check("提取 arXiv 版本", parsed.arxiv_id == "1706.03762" and parsed.arxiv_version == 7)
     check("抽取参考文献", len(parsed.refs) == 2, str(len(parsed.refs)))
     check("参考文献标题", "BERT" in (parsed.refs[0]["title"] or ""), parsed.refs[0]["title"])
-    check("按页分块", len(parsed.chunks) >= 2 and all(c["page"] >= 1 for c in parsed.chunks))
+    check("按页分块", len(parsed.chunks) >= 1 and all(c["page"] >= 1 for c in parsed.chunks))
+    check("参考文献区剥离", all("BERT:" not in c["text"] for c in parsed.chunks))
     check("识别非扫描件", parsed.is_scanned is False)
     check("页面渲染", len(pdf_parser.render_page(data, 1)) > 1000)
 

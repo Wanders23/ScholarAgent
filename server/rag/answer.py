@@ -79,6 +79,10 @@ async def answer_stream(
         return
 
     issues = verify(full, hits)
+    full, removed = strip_invalid_citations(full, len(hits))
+    if removed:
+        issues.append({"level": "warn", "type": "citation",
+                       "message": f"已自动移除 {removed} 个指向不存在片段的引用"})
     cited = set(cited_indices(full))
     for s in sources:
         s["used"] = s["index"] in cited
@@ -113,9 +117,24 @@ def _source(i: int, h: dict) -> dict:
         "page": h["page"],
         "heading": h.get("heading", ""),
         "snippet": tu.snippet(h["text"], 220),
+        "bbox": h.get("bbox"),
         "similarity": h.get("similarity", 0.0),
         "used": False,
     }
+
+
+def strip_invalid_citations(text: str, n: int) -> tuple[str, int]:
+    """引用核验：删除指向不存在片段的 [S#]，保证正文引用都能在检索片段中查到。"""
+    removed = 0
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        if 1 <= int(m.group(1)) <= n:
+            return m.group(0)
+        removed += 1
+        return ""
+
+    return re.sub(r"\[S(\d+)\]", repl, text), removed
 
 
 def verify(answer: str, hits: list[dict]) -> list[dict]:

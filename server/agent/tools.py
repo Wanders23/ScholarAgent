@@ -95,7 +95,7 @@ async def execute(name: str, args: dict, state: dict) -> str:
         if name == "search_library":
             return await _search_library(args, state)
         if name == "list_library":
-            return _list_library()
+            return _list_library(state)
         if name == "arxiv_search":
             return await _arxiv_search(args)
         if name == "arxiv_add":
@@ -112,9 +112,11 @@ async def execute(name: str, args: dict, state: dict) -> str:
 async def _search_library(args: dict, state: dict) -> str:
     query = str(args.get("query") or "").strip()
     k = int(args.get("k") or 6)
-    hits = await hybrid.retrieve(query, k=k)
+    paper_ids = state.get("paper_ids") or None
+    hits = await hybrid.retrieve(query, k=k, paper_ids=paper_ids)
     if not hits:
-        return json.dumps({"result": "文献库中没有相关内容"}, ensure_ascii=False)
+        return json.dumps({"result": "文献库中没有相关内容" if not paper_ids else "该文献中未检索到相关内容"},
+                          ensure_ascii=False)
     base = len(state.get("sources", []))
     lines = []
     for i, h in enumerate(hits, start=1):
@@ -124,15 +126,19 @@ async def _search_library(args: dict, state: dict) -> str:
         state.setdefault("sources", []).append({
             "index": idx, "paper_id": h["paper_id"], "title": h["paper_title"],
             "page": h["page"], "heading": h.get("heading", ""),
-            "snippet": h["text"][:220], "text_full": h["text"], "used": False,
+            "snippet": h["text"][:220], "bbox": h.get("bbox"),
+            "text_full": h["text"], "used": False,
         })
     return "\n\n".join(lines)
 
 
-def _list_library() -> str:
+def _list_library(state: dict) -> str:
     papers = [p for p in db.list_papers() if p.get("is_latest", 1)]
+    scope = state.get("paper_ids") or []
+    if scope:
+        papers = [p for p in papers if p["id"] in scope]
     if not papers:
-        return "文献库为空。"
+        return "文献库为空。" if not scope else "选定文献不存在或未就绪。"
     return "\n".join(
         f"- {p['title']}（{p.get('authors') or '作者未知'}，{p.get('year') or '年份未知'}，"
         f"{p.get('pages') or 0} 页，状态 {p['status']}）" for p in papers
