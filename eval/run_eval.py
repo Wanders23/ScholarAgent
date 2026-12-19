@@ -118,9 +118,9 @@ def metrics_for(q: dict, res: dict, ids: list[str], hits: list[dict], mode: str)
         correct = refusal
         refusal_ok = refusal
     elif q["type"] == "version_diff" and q.get("has_versions"):
-        # 库中确实存在两个版本时，正解是讲清版本差异并给出出处
+        # 库中确实存在两个版本时，正解是讲清版本差异（版本元数据也算依据）
         described = bool(re.search(r"v\d", low)) or ("版本" in text)
-        correct = described and not refusal and (mode != "ours" or bool(used))
+        correct = described and not refusal
         refusal_ok = described and not refusal
     elif q["type"] == "version_diff":
         # 库中只有单一版本时，正解是明确“不存在双版本”，而不是编造版本差异
@@ -192,8 +192,12 @@ async def evaluate(mode: str, limit: int) -> dict:
             hits = res["sources"]
         else:
             res = await run_ours(q, ids)
+            # 幻觉校验必须用“本系统真正检索到的片段”：范围收窄、k=12 与问答链路保持一致，
+            # 否则会拿另一组无关片段去否定答案里的数字，误报幻觉
+            scope = ids or answer.question_scope(q["question"])
+            k_req = 12 if scope and len(scope) == 1 else 8
             try:
-                hits = await hybrid.retrieve(q["question"], k=5, rerank=False)
+                hits = await hybrid.retrieve(q["question"], k=k_req, paper_ids=scope, rerank=False)
             except Exception:  # noqa: BLE001
                 hits = []
         m = metrics_for(q, res, ids, hits, mode)

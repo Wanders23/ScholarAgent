@@ -18,10 +18,70 @@ SYSTEM_PROMPT = """你是 ScholarAgent，一名严谨的学术文献助手。回
 3. 若片段不足以回答，直接回答“无法从当前文献库中找到明确依据”，并说明缺少哪类信息；禁止编造。
 4. 涉及数值（超参数 β1/β2、学习率、批大小、GPU 型号与数量、BLEU/准确率等）必须与片段逐字一致，不得换算或近似。
 5. 多篇文献对比时，使用 Markdown 表格，并在单元格内标注来源编号。
-6. 使用简体中文，先给结论，再给分点依据，不要输出空泛的套话。"""
+6. 使用简体中文，先给结论，再给分点依据，不要输出空泛的套话。
+7. 若用户消息里额外给出【版本信息（本地库元数据）】，可直接用它回答版本差异问题，并注明依据是库内版本元数据。"""
 
 NUM_RE = re.compile(r"(?<![A-Za-z])\d+(?:[.,]\d+)?\s*(?:%|B|M|K|亿|万)?")
 CITE_RE = re.compile(r"\[S[\d,\sS]+\]")
+TITLE_RE = re.compile(r"《([^》]{4,140})》")
+
+# 经典论文的常用简称：用户很少写全称，点名“BERT”“ViT”时就应该收窄检索范围，
+# 否则同主题段落（ALBERT / RoBERTa 里也在讲 BERT）会把证据串味。
+ALIASES: dict[str, list[str]] = {
+    "1706.03762": ["attention is all you need", "transformer"],
+    "1810.04805": ["bert"],
+    "2005.14165": ["gpt-3", "gpt3", "few-shot learners"],
+    "2201.11903": ["chain-of-thought", "chain of thought", "cot"],
+    "2010.11929": ["vit", "16x16", "image is worth"],
+    "1910.10683": ["t5", "text-to-text"],
+    "1907.11692": ["roberta"],
+    "1909.11942": ["albert"],
+    "2003.10555": ["electra"],
+    "2302.13971": ["llama"],
+    "2501.11086": ["regression test generation"],
+}
+
+
+def _alias_hit(alias: str, question: str) -> bool:
+    if re.search(r"[\u4e00-\u9fff]", alias):
+        return alias in question
+    pattern = r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])"
+    return re.search(pattern, question, re.IGNORECASE) is not None
+
+
+def question_scope(question: str) -> list[str] | None:
+    """问题里点名了论文时，把检索限定到这几篇。
+
+    精确数值类问题最容易“检索到别的段落”：库到十来篇、上千片段后，
+    向量/BM25 都可能召回同主题但不同段落、甚至另一篇论文讲同一概念的证据。
+    用户已经明确说了是哪篇论文，就按标题/简称对齐把范围收窄，
+    既提准确率，也避免跨文献串味。
+    """
+    text = question or ""
+    names = TITLE_RE.findall(text)
+    papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
+    scope: list[str] = []
+
+    for name in names:
+        key = re.sub(r"\s+", " ", name.strip().lower())
+        best, best_score = None, 0.0
+        for p in papers:
+            title = re.sub(r"\s+", " ", (p.get("title") or "").strip().lower())
+            if not title:
+                continue
+            score = 1.0 if (key in title or title in key) else tu.title_similarity(name, p.get("title") or "")
+            if score > best_score:
+                best, best_score = p, score
+        if best is not None and best_score >= 0.72 and best["id"] not in scope:
+            scope.append(best["id"])
+
+    if not scope:
+        by_arxiv = {p["arxiv_id"]: p for p in papers if p.get("arxiv_id")}
+        for arxiv_id, aliases in ALIASES.items():
+            paper = by_arxiv.get(arxiv_id)
+            if paper and paper["id"] not in scope and any(_alias_hit(a, text) for a in aliases):
+                scope.append(paper["id"])
+    return scope or None
 
 
 def cited_indices(text: str) -> list[int]:
@@ -30,6 +90,29 @@ def cited_indices(text: str) -> list[int]:
     for block in CITE_RE.findall(text or ""):
         out.extend(int(n) for n in re.findall(r"\d+", block))
     return out
+
+
+def _version_note(scope: list[str] | None) -> str:
+    """同一论文收录了多个版本时，把版本元数据交给模型，避免“版本差异”只能靠猜。"""
+    if not scope:
+        return ""
+    by_arxiv: dict[str, list[dict]] = {}
+    for pid in scope:
+        p = db.get_paper(pid)
+        if p and p.get("arxiv_id"):
+            by_arxiv.setdefault(p["arxiv_id"], []).append(p)
+    lines: list[str] = []
+    for aid, group in by_arxiv.items():
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda x: int(x.get("arxiv_version") or 1))
+        desc = "；".join(
+            f"v{p.get('arxiv_version') or 1}：{p.get('pages') or '?'} 页、"
+            f"{p.get('refs_count') or 0} 条参考文献、{p.get('chunk_count') or 0} 个正文片段"
+            for p in group
+        )
+        lines.append(f"《{group[0].get('title')}》（arXiv:{aid}）本地库收录 {len(group)} 个版本：{desc}")
+    return "\n".join(lines)
 
 
 async def answer_stream(
@@ -44,8 +127,11 @@ async def answer_stream(
         return
 
     yield {"type": "status", "stage": "retrieve", "message": "混合检索：向量 + BM25 双路召回…"}
+    scope = paper_ids or question_scope(question)
+    # 单篇范围内可以放心多给证据：数值/表格类事实常常排在第 9~12 个片段
+    k_req = k or (12 if scope and len(scope) == 1 else 8)
     try:
-        hits = await hybrid.retrieve(question, k=k, paper_ids=paper_ids)
+        hits = await hybrid.retrieve(question, k=k_req, paper_ids=scope)
     except Exception as exc:  # noqa: BLE001
         yield {"type": "error", "message": f"检索失败：{type(exc).__name__}: {exc}"}
         return
@@ -55,7 +141,7 @@ async def answer_stream(
                "sources": [], "guard": [], "confidence": 0.0}
         return
 
-    context, used_hits = hybrid.context_block(hits)
+    context, used_hits = hybrid.context_block(hits, 14000 if scope and len(scope) == 1 else 8000)
     if not used_hits:
         yield {"type": "done", "answer": "检索到片段但上下文预算为空，请缩小问题范围后重试。",
                "sources": [], "guard": [], "confidence": 0.0}
@@ -67,9 +153,11 @@ async def answer_stream(
     for turn in (history or [])[-6:]:
         if turn.get("role") in ("user", "assistant") and turn.get("content"):
             messages.append({"role": turn["role"], "content": str(turn["content"])[:2000]})
+    note = _version_note(scope)
+    extra = f"【版本信息（本地库元数据）】\n{note}\n\n" if note else ""
     messages.append({
         "role": "user",
-        "content": f"【文献片段】\n{context}\n\n【问题】\n{question}\n\n请严格依据片段作答并标注 [S#]。",
+        "content": f"【文献片段】\n{context}\n\n{extra}【问题】\n{question}\n\n请严格依据片段作答并标注 [S#]。",
     })
 
     yield {"type": "status", "stage": "generate", "message": "正在基于证据生成回答…"}
@@ -109,13 +197,17 @@ async def answer_stream(
 
 async def ask(question: str, paper_ids: list[str] | None = None, k: int | None = None) -> dict:
     """非流式版本，供 Agent 工具与批量任务调用。"""
-    hits = await hybrid.retrieve(question, k=k, paper_ids=paper_ids)
+    scope = paper_ids or question_scope(question)
+    k_req = k or (12 if scope and len(scope) == 1 else 8)
+    hits = await hybrid.retrieve(question, k=k_req, paper_ids=scope)
     if not hits:
         return {"answer": "当前文献库为空。", "sources": []}
-    context, used_hits = hybrid.context_block(hits)
+    context, used_hits = hybrid.context_block(hits, 14000 if scope and len(scope) == 1 else 8000)
+    note = _version_note(scope)
+    extra = f"【版本信息（本地库元数据）】\n{note}\n\n" if note else ""
     answer = await llm.chat([
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"【文献片段】\n{context}\n\n【问题】\n{question}"},
+        {"role": "user", "content": f"【文献片段】\n{context}\n\n{extra}【问题】\n{question}"},
     ], temperature=0.15)
     answer, _ = strip_invalid_citations(answer, len(used_hits))
     return {

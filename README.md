@@ -247,14 +247,14 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 python tests/test_pipeline.py
 ```
 
-离线覆盖：PDF 结构与参考文献抽取、版面分块与参考文献区剥离、SimHash/版本判重、BM25 与 RRF 融合、上下文截断一致性、多引用越界清理、拒答与数值校验、扫描件不建占位块、实验抽取容错、翻译段清洗、Word/LaTeX 导出、上传限制、Future Work 页码。无需模型与网络，30 项断言全部通过。
+离线覆盖：PDF 结构与参考文献抽取、版面分块与参考文献区剥离、SimHash/版本判重、BM25 与 RRF 融合、上下文截断一致性、多引用越界清理、拒答与数值校验、扫描件不建占位块、实验抽取容错、翻译段清洗、Word/LaTeX 导出、上传限制、Future Work 页码。无需模型与网络，33 项断言全部通过。
 
 **量化评测**（需要对话模型与 Ollama）：
 
 ```bash
-python eval/build_dataset.py            # 生成 80 题：单篇20/跨文档15/版本10/结构10/拒答15/跨语言10
+python eval/build_dataset.py            # 生成 80 题：单篇细节25/跨文档15/版本5/实验设置10/拒答15/中问英10
 python eval/run_eval.py --mode all --report
-python eval/run_eval.py --mode ours --ablation --ablation-limit 0
+python eval/run_eval.py --mode ours --ablation --ablation-limit 40
 ```
 
 指标：答案准确率、引用命中率、幻觉率、拒答准确率、Recall@5、MRR、TTFT、平均耗时、Token 与成本估算；报告写入 [eval/report.md](eval/report.md)，含三方案对比与消融实验表。

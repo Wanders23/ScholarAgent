@@ -67,12 +67,13 @@ async def retrieve(
     hits = sorted(fused.values(), key=lambda x: x["fused"], reverse=True)
 
     # 多文献检索时限制单篇占比，保证跨文献对比的覆盖面
-    if diversify and not paper_ids:
+    if diversify and (not paper_ids or len(set(paper_ids)) > 1):
         per_paper: dict[str, int] = {}
         balanced: list[dict] = []
+        cap = 3 if not paper_ids else 4
         for h in hits:
             pid = h["paper_id"]
-            if per_paper.get(pid, 0) >= 3:
+            if per_paper.get(pid, 0) >= cap:
                 continue
             per_paper[pid] = per_paper.get(pid, 0) + 1
             balanced.append(h)
