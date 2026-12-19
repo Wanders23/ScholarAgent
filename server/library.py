@@ -56,7 +56,13 @@ async def _process(pid: str, data: bytes, filename: str, sha: str, replace_id: s
         parsed = await pdf_parser.parse_pdf(data, filename)
 
         db.update_paper(pid, status_text="语义去重：SimHash 指纹 + 向量比对…")
-        info = await dedup.inspect(parsed, sha, exclude_id=pid)
+        verdict_prev = ((db.get_paper(pid) or {}).get("dedup") or {}).get("verdict") or {}
+        if verdict_prev.get("pinned"):
+            # 用户已明确选择“保留两个版本”，重建索引时不再自动归档
+            info = {"fingerprint": dedup.fingerprint(parsed),
+                    "candidates": [], "verdict": verdict_prev}
+        else:
+            info = await dedup.inspect(parsed, sha, exclude_id=pid)
         verdict = info["verdict"]
 
         meta = parsed.to_meta()
@@ -155,6 +161,16 @@ async def resolve(pid: str, action: str) -> dict:
         index.remove_paper(pid)
         db.bump_library_version()
         return {"ok": True, "message": "已归档本次上传，保留库中原版本"}
+
+    if action == "keep_both":
+        # 打上 pinned 标记：后续重建索引时不再被自动去重归档
+        db.update_paper(pid, is_latest=1, dedup_json=json.dumps({
+            "verdict": {"action": "both", "level": "warn", "pinned": True,
+                        "message": "用户选择同时保留两个版本，已关闭自动归档"}
+        }, ensure_ascii=False))
+        if paper["status"] in ("archived", "error") or not paper.get("chunk_count"):
+            return await reindex(pid)
+        return {"ok": True, "paper": _public(db.get_paper(pid) or {})}
 
     if action in ("keep_new", "replace") and target:
         _archive(target, f"已被 {paper['filename']} 替代", purge_chunks=True)

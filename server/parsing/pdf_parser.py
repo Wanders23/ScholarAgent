@@ -83,6 +83,9 @@ async def parse_pdf(data: bytes, filename: str) -> ParsedPaper:
             parsed.char_count = len(parsed.full_text)
             _fill_semantics(parsed, {})
             _drop_title_heading(parsed)
+            # OCR 只有页级文本：标题层级（依赖字号）与 bbox 无法还原，
+            # 但参考文献必须基于识别后的正文重建，否则拿到的是占位页文本
+            parsed.refs = _extract_refs(None, parsed.toc, parsed.page_texts)
             _build_chunks(parsed)
     return parsed
 

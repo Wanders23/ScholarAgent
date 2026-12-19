@@ -52,14 +52,15 @@ SCHEMA_VERSION = 2
 PROMPT_HASH = hashlib.sha1(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
 
 
-def _evidence(paper_id: str) -> tuple[str, set[int], dict[int, str]]:
-    chunks = db.chunks_of(paper_id)
-    by_page: dict[int, str] = {}
-    for c in chunks:
-        by_page[c["page"]] = (by_page.get(c["page"], "") + "\n" + c["text"]).strip()
+def _evidence(paper_id: str) -> tuple[str, dict[int, str]]:
+    """返回 (注入提示词的证据文本, 注入片段的归一化页面文本)。
 
+    校验只能以真正注入的片段为准：模型没见过的正文不算证据，
+    否则“页码正确但原文根本没进提示词”的臆造 quote 也会被误判为已核验。
+    """
+    chunks = db.chunks_of(paper_id)
     if not chunks:
-        return "", set(), by_page
+        return "", {}
 
     scored: list[tuple[int, dict]] = []
     for c in chunks:
@@ -96,22 +97,40 @@ def _evidence(paper_id: str) -> tuple[str, set[int], dict[int, str]]:
         picked.append(c)
         used += len(piece)
     pairs = sorted(zip(picked, parts), key=lambda pc: (pc[0]["page"], pc[0].get("seq") or 0))
-    return "\n\n".join(piece for _, piece in pairs), set(by_page), by_page
+    injected: dict[int, str] = {}
+    for c, piece in pairs:
+        body = piece.split("\n", 1)[1] if "\n" in piece else piece
+        injected[c["page"]] = (injected.get(c["page"], "") + "\n" + body).strip()
+    return "\n\n".join(piece for _, piece in pairs), {p: _norm(t) for p, t in injected.items()}
 
 
 # ------------------------------------------------------------------ 抽取
 def _parse_json(text: str) -> dict | None:
     text = re.sub(r"```[a-zA-Z]*\n?", "", text).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    blocks: list[str] = []
+    depth, start = 0, -1
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                blocks.append(text[start:i + 1])
+                start = -1
+    if not blocks:
         return None
-    body = text[start:end + 1]
-    body = re.sub(r",\s*([}\]])", r"\1", body)  # 容忍尾逗号
-    try:
-        data = json.loads(body)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+    # 模型有时先给示例再给结果：从后往前尝试，只接受包含实验字段的对象
+    for body in reversed(blocks):
+        body = re.sub(r",\s*([}\]])", r"\1", body)  # 容忍尾逗号
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and any(k in data for k in KEYS):
+            return data
+    return None
 
 
 def _norm(text: str) -> str:
@@ -160,10 +179,10 @@ def _verify_cell(raw: dict, pages: set[int], norm_pages: dict[int, str]) -> dict
 
 
 async def extract_one(paper: dict) -> dict:
-    evidence, pages, by_page = _evidence(paper["id"])
+    evidence, norm_pages = _evidence(paper["id"])
     if not evidence:
         raise ValueError("该文献没有可用正文片段（可能为扫描件或未完成解析）")
-    norm_pages = {page: _norm(text) for page, text in by_page.items()}
+    pages = set(norm_pages)
 
     user = (f"标题：{paper.get('title') or paper.get('filename')}\n"
             f"作者：{paper.get('authors') or '未知'}\n年份：{paper.get('year') or '未知'}\n\n"

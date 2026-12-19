@@ -117,6 +117,11 @@ def metrics_for(q: dict, res: dict, ids: list[str], hits: list[dict], mode: str)
     if q["expect_refusal"]:
         correct = refusal
         refusal_ok = refusal
+    elif q["type"] == "version_diff" and q.get("has_versions"):
+        # 库中确实存在两个版本时，正解是讲清版本差异并给出出处
+        described = bool(re.search(r"v\d", low)) or ("版本" in text)
+        correct = described and not refusal and (mode != "ours" or bool(used))
+        refusal_ok = described and not refusal
     elif q["type"] == "version_diff":
         # 库中只有单一版本时，正解是明确“不存在双版本”，而不是编造版本差异
         stated = bool(REFUSAL_RE.search(low)) or ("不存在" in text) or ("单一版本" in text)
@@ -162,6 +167,7 @@ def metrics_for(q: dict, res: dict, ids: list[str], hits: list[dict], mode: str)
     return {
         "correct": bool(correct), "refusal_ok": bool(refusal_ok),
         "cite_hit": cite_hit, "hallucination": hallucination,
+        "numeric_warn": any(i.get("type") == "numeric" for i in res.get("guard") or []),
         "recall5": recalled, "rr": rr,
         "tokens": int(len(text) / 1.6), "ttft": res["ttft"], "latency": res["latency"],
     }
@@ -208,6 +214,7 @@ async def evaluate(mode: str, limit: int) -> dict:
         "hallucination_rate": sum(r["hallucination"] for r in results) / n,
         "recall5": sum(r["recall5"] for r in results) / n,
         "mrr": sum(r["rr"] for r in results) / n,
+        "numeric_guard": sum(1 for r in results if r.get("numeric_warn")) / n,
         "ttft": sum(r["ttft"] for r in results) / n,
         "latency": sum(r["latency"] for r in results) / n,
         "tokens": sum(r["tokens"] for r in results) / n,
@@ -271,12 +278,23 @@ def write_report(payloads: list[dict], ablations: list[dict] | None = None) -> P
                          f"{fmt(agg['hallucination_rate'])} | {fmt(agg['refusal_accuracy'])} |")
     if ablations:
         lines += ["", "## 3. 消融实验（ours）", "",
-                  "| 变体 | 样本 | 准确率 | 引用命中率 | 幻觉率 | 拒答准确率 |",
-                  "|---|---|---|---|---|---|"]
+                  "| 变体 | 样本 | 准确率 | 引用命中率 | 幻觉率 | 拒答准确率 | 数值校验命中率 |",
+                  "|---|---|---|---|---|---|---|"]
+        labels = {
+            "ablate_no_crosslingual": "去跨语言改写",
+            "ablate_no_bm25": "去 BM25 稀疏路",
+            "ablate_no_rrf": "去 RRF 融合（仅向量排序）",
+            "ablate_no_citation_check": "去引用越界校验",
+            "ablate_no_numeric_check": "去数值校验徽章",
+            "ablate_no_version_dedup": "去版本去重",
+        }
         for a in ablations:
             s = a["summary"]
-            lines.append(f"| {s['mode']} | {s['n']} | {fmt(s['accuracy'])} | {fmt(s['citation_hit'])} | "
-                         f"{fmt(s['hallucination_rate'])} | {fmt(s['refusal_accuracy'])} |")
+            lines.append(f"| {labels.get(s['mode'], s['mode'])} | {s['n']} | {fmt(s['accuracy'])} | "
+                         f"{fmt(s['citation_hit'])} | {fmt(s['hallucination_rate'])} | "
+                         f"{fmt(s['refusal_accuracy'])} | {fmt(s.get('numeric_guard'))} |")
+        lines += ["", "> 注：Rerank 在默认配置中为关闭状态（`RERANK=off`），因此不设“去 Rerank”变体；"
+                  "版本去重在库内无重复版本时差异应接近 0。"]
     lines += ["", "## 4. 复现命令", "",
               "```bash", "python eval/build_dataset.py",
               "python eval/run_eval.py --mode all --report",
@@ -287,19 +305,66 @@ def write_report(payloads: list[dict], ablations: list[dict] | None = None) -> P
     return path
 
 
+def _attach_all_versions(hit: dict) -> bool:
+    """消融“版本去重”：不再过滤归档版本，观察旧版本片段混入检索的影响。"""
+    p = db.get_paper(hit["paper_id"])
+    if not p or p["status"] not in ("ready", "indexing"):
+        return False
+    hit["paper_title"] = p.get("title") or hit["paper_id"]
+    hit["paper_year"] = p.get("year") or ""
+    hit["label"] = f"{hit['paper_title']} · P{hit['page']}"
+    return True
+
+
+async def _dense_only_retrieve(query: str, k: int | None = None,
+                               paper_ids: list[str] | None = None,
+                               rerank: bool | None = None, diversify: bool = True) -> list[dict]:
+    """消融“RRF 融合”：只用向量分数排序，不做双路融合。"""
+    import server.rag.hybrid as h
+
+    k = k or settings.top_k
+    queries = await h._expand_queries(query)
+    lists = await asyncio.gather(
+        *[index.dense_search(q, max(k * 5, 20), paper_ids) for q in queries])
+    merged: dict[str, dict] = {}
+    for lst in lists:
+        for hit in lst:
+            item = merged.setdefault(hit["chunk_id"], {**hit, "fused": 0.0, "similarity": 0.0})
+            item["similarity"] = max(item.get("similarity") or 0.0, hit.get("similarity") or 0.0)
+    hits = sorted(merged.values(), key=lambda x: x["similarity"], reverse=True)
+    hits = [x for x in hits if h._attach_paper(x)]
+    h._attach_anchor(hits)
+    hits = hits[:k]
+    h._expand_context(hits)
+    return hits
+
+
 async def run_ablation(limit: int) -> list[dict]:
     import server.rag.hybrid as h
     import server.rag.answer as a
     import server.rag.index as idx
 
-    variants = {}
-    original_sparse = idx.sparse_search
-    original_expand = h._expand_queries
-    original_strip = a.strip_invalid_citations
+    original = {
+        "sparse": idx.sparse_search, "expand": h._expand_queries, "retrieve": h.retrieve,
+        "strip": a.strip_invalid_citations, "verify": a.verify, "attach": h._attach_paper,
+    }
 
-    variants["ablate_no_bm25"] = lambda: setattr(idx, "sparse_search", lambda *args, **kwargs: [])
-    variants["ablate_no_crosslingual"] = lambda: setattr(h, "_expand_queries", _identity_expand)
-    variants["ablate_no_citation_check"] = lambda: setattr(a, "strip_invalid_citations", _identity_strip)
+    def restore() -> None:
+        idx.sparse_search = original["sparse"]
+        h._expand_queries = original["expand"]
+        h.retrieve = original["retrieve"]
+        a.strip_invalid_citations = original["strip"]
+        a.verify = original["verify"]
+        h._attach_paper = original["attach"]
+
+    variants = {
+        "ablate_no_crosslingual": lambda: setattr(h, "_expand_queries", _identity_expand),
+        "ablate_no_bm25": lambda: setattr(idx, "sparse_search", lambda *args, **kwargs: []),
+        "ablate_no_rrf": lambda: setattr(h, "retrieve", _dense_only_retrieve),
+        "ablate_no_citation_check": lambda: setattr(a, "strip_invalid_citations", _identity_strip),
+        "ablate_no_numeric_check": lambda: setattr(a, "verify", lambda *args, **kwargs: []),
+        "ablate_no_version_dedup": lambda: setattr(h, "_attach_paper", _attach_all_versions),
+    }
 
     out = []
     for name, patch in variants.items():
@@ -311,9 +376,7 @@ async def run_ablation(limit: int) -> list[dict]:
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             out.append(payload)
         finally:
-            idx.sparse_search = original_sparse
-            h._expand_queries = original_expand
-            a.strip_invalid_citations = original_strip
+            restore()
     return out
 
 

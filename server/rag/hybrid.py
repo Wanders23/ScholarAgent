@@ -51,7 +51,11 @@ async def retrieve(
     dense_lists = await asyncio.gather(
         *[index.dense_search(q, recall, paper_ids) for q in queries]
     )
-    ranked_lists = list(dense_lists) + [index.sparse_search(q, recall, paper_ids) for q in queries]
+    # BM25 是纯 Python 全量扫描，库大时耗时明显，放到线程池避免阻塞事件循环
+    sparse_lists = await asyncio.gather(
+        *[asyncio.to_thread(index.sparse_search, q, recall, paper_ids) for q in queries]
+    )
+    ranked_lists = list(dense_lists) + list(sparse_lists)
 
     fused: dict[str, dict] = {}
     for hits_list in ranked_lists:

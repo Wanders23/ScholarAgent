@@ -453,12 +453,17 @@ const Graph = {
     const out = document.getElementById('surveyOut');
     out.innerHTML = '<span class="hint">正在结合图谱结构撰写综述…</span>';
     let text = '';
+    let guardHtml = '';
     try {
       await SA.stream('/api/graph/survey', {}, (ev) => {
         if (ev.type === 'token') { text += ev.text; out.innerHTML = SA.md(text); }
         if (ev.type === 'guard' && ev.issues) {
-          out.insertAdjacentHTML('beforeend',
-            `<div class="hint">${ev.issues.map((i) => SA.esc(i.message)).join('；')}</div>`);
+          guardHtml = ev.issues.map((i) => `<div class="hint">${SA.esc(i.message)}</div>`).join('');
+        }
+        if (ev.type === 'done' && ev.answer) {
+          // 用清理后的终稿覆盖流式残留，避免越界 [n] 停留在屏幕上
+          text = ev.answer;
+          out.innerHTML = SA.md(text) + guardHtml;
         }
         if (ev.type === 'error') out.innerHTML = `<span class="hint">${SA.esc(ev.message)}</span>`;
       });
