@@ -70,17 +70,40 @@ def question_scope(question: str) -> list[str] | None:
             if not title:
                 continue
             score = 1.0 if (key in title or title in key) else tu.title_similarity(name, p.get("title") or "")
-            if score > best_score:
+            same_title = best is not None and score == best_score
+            newer = same_title and int(p.get("arxiv_version") or 0) > int(best.get("arxiv_version") or 0)
+            if score > best_score or newer:
                 best, best_score = p, score
         if best is not None and best_score >= 0.72 and best["id"] not in scope:
             scope.append(best["id"])
 
-    if not scope:
-        by_arxiv = {p["arxiv_id"]: p for p in papers if p.get("arxiv_id")}
-        for arxiv_id, aliases in ALIASES.items():
-            paper = by_arxiv.get(arxiv_id)
-            if paper and paper["id"] not in scope and any(_alias_hit(a, text) for a in aliases):
-                scope.append(paper["id"])
+    # 简称为独立信号：标题匹配到 A、正文里也点名了 B（如“《Attention…》与 ViT”），两篇都要进范围
+    by_arxiv: dict[str, list[dict]] = {}
+    for p in papers:
+        if p.get("arxiv_id"):
+            by_arxiv.setdefault(p["arxiv_id"], []).append(p)
+    for arxiv_id, aliases in ALIASES.items():
+        group = by_arxiv.get(arxiv_id) or []
+        if not group or not any(_alias_hit(a, text) for a in aliases):
+            continue
+        group.sort(key=lambda x: int(x.get("arxiv_version") or 0), reverse=True)
+        pick = group[0]
+        if pick["id"] not in scope:
+            scope.append(pick["id"])
+
+    # 明确在问版本时才把同一论文的其它版本一并纳入，避免数值题被重复版本稀释
+    if scope and re.search(r"版本|修订|version|\bv\d+\b", text, re.IGNORECASE):
+        groups: dict[str, list[dict]] = {}
+        for p in papers:
+            if p.get("arxiv_id"):
+                groups.setdefault(p["arxiv_id"], []).append(p)
+        for pid in list(scope):
+            p = next((x for x in papers if x["id"] == pid), None)
+            if not p or not p.get("arxiv_id"):
+                continue
+            for other in groups.get(p["arxiv_id"], []):
+                if other["id"] not in scope:
+                    scope.append(other["id"])
     return scope or None
 
 
@@ -177,7 +200,8 @@ async def answer_stream(
 
     # 先清理越界引用，再做校验：避免同时报“越界 error”和“已移除 warn”
     full, removed = strip_invalid_citations(full, len(used_hits))
-    issues = verify(full, used_hits)
+    # 版本元数据同样属于“已注入的证据”，否则版本题里的页数会被误判成凭空数字
+    issues = verify(full, used_hits, extra_evidence=note)
     if removed:
         issues.append({"level": "info", "type": "citation",
                        "message": f"已拦截并移除 {removed} 个越界引用"})
@@ -270,10 +294,10 @@ def _extractive_answer(hits: list[dict], limit: int = 3) -> str:
     return "\n\n".join(lines)
 
 
-def verify(answer: str, hits: list[dict]) -> list[dict]:
+def verify(answer: str, hits: list[dict], extra_evidence: str = "") -> list[dict]:
     """返回可解释的校验问题列表（用于前端"抗幻觉徽章"）。"""
     issues: list[dict] = []
-    context = " ".join(h.get("context") or h["text"] for h in hits)
+    context = " ".join(h.get("context") or h["text"] for h in hits) + " " + (extra_evidence or "")
     ctx_norm = _norm_nums(context)
 
     cited = cited_indices(answer)

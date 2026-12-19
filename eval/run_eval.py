@@ -153,6 +153,13 @@ def metrics_for(q: dict, res: dict, ids: list[str], hits: list[dict], mode: str)
     evidence_text = " ".join(
         (h.get("context") or h.get("text") or "") for h in hits
     ) or " ".join((s.get("snippet") or "") for s in (res["sources"] or []))
+    if mode == "ours":
+        # 版本元数据是问答链路真实注入的证据，页数不算幻觉
+        try:
+            evidence_text += " " + answer._version_note(
+                ids or answer.question_scope(q["question"]))
+        except Exception:  # noqa: BLE001
+            pass
     unsupported = [n for n in NUM_RE.findall(text) if n not in evidence_text]
     hallucination = bool(unsupported) and (not q["expect_refusal"]) and bool(res["sources"])
 
