@@ -197,6 +197,7 @@ def _row(paper: dict, cached: dict | None) -> dict:
         int(payload.get("chunk_count") or -1) != int(paper.get("chunk_count") or 0)
         or int(payload.get("schema_version") or 0) != SCHEMA_VERSION
         or payload.get("prompt_hash") != PROMPT_HASH
+        or payload.get("model") != settings.llm_name
     )
     return {
         "paper_id": paper["id"],

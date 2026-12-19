@@ -250,6 +250,39 @@ async def _semantic_edges(papers: list[dict]) -> list[dict]:
 
 
 # ------------------------------------------------------------------ 综述
+def _strip_numeric_citations(text: str, n: int) -> tuple[str, int]:
+    """清理 [1] / [1, 2] / [1-3] 形式的越界引用。"""
+    removed = 0
+
+    def expand(block: str) -> list[int]:
+        nums: list[int] = []
+        for part in re.split(r"[,\s]+", block.strip()):
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+)-(\d+)", part)
+            if m:
+                a, b = int(m.group(1)), int(m.group(2))
+                if a <= b and b - a <= 50:
+                    nums.extend(range(a, b + 1))
+                continue
+            if part.isdigit():
+                nums.append(int(part))
+        return nums
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        nums = expand(m.group(1))
+        if not nums:
+            return m.group(0)
+        keep = [x for x in nums if 1 <= x <= n]
+        removed += len(nums) - len(keep)
+        if not keep:
+            return ""
+        return "[" + ", ".join(str(x) for x in keep) + "]"
+
+    return re.sub(r"\[([0-9,\-\s]+)\]", repl, text), removed
+
+
 async def survey_stream() -> AsyncIterator[dict]:
     data = await analyze()
     nodes = [n for n in data["nodes"] if not n.get("external")]
@@ -281,20 +314,24 @@ async def survey_stream() -> AsyncIterator[dict]:
     full = ""
     async for tok in llm.stream_chat([{"role": "user", "content": prompt}], temperature=0.3):
         full += tok
-    from ..rag import answer as rag_answer
-    full, removed = rag_answer.strip_invalid_citations(full, len(ordered))
-    yield {"type": "token", "text": full}
+
+    cleaned, removed = _strip_numeric_citations(full, len(ordered))
+    # 越界编号清理后再逐段推给前端，保证界面看到的与 done.answer 一致
+    for start in range(0, len(cleaned), 160):
+        yield {"type": "token", "text": cleaned[start:start + 160]}
+    issues = []
     if removed:
-        yield {"type": "guard", "issues": [{
-            "level": "warn", "type": "citation",
-            "message": f"综述中 {removed} 个越界引用编号已被移除"}]}
+        issues.append({"level": "warn", "type": "citation",
+                       "message": f"综述中 {removed} 个越界引用编号已被移除"})
 
     appendix = "\n\n### 依据（本地文献 · 页码）\n" + "\n".join(
         f"[{i}] 《{n['title']}》（{n['year'] or '年份未知'}）P1 摘要 · PageRank {n['pagerank']:.3f}"
         for i, n in enumerate(ordered, start=1)
     )
     yield {"type": "token", "text": appendix}
-    yield {"type": "done", "stats": stats}
+    if issues:
+        yield {"type": "guard", "issues": issues}
+    yield {"type": "done", "answer": cleaned + appendix, "stats": stats}
 
 
 # ------------------------------------------------------------------ Future Work 去重

@@ -88,7 +88,27 @@ async def run_stream(message: str, history: list[dict] | None = None,
                 messages.append({"role": "tool", "tool_call_id": call.id,
                                  "name": name, "content": result[:4000]})
     except Exception as exc:  # noqa: BLE001
-        # 工具调用不可用时降级为标准抗幻觉 RAG
+        # 工具规划不可用：已拿到证据就用抽取式回答兜底，否则降级为标准抗幻觉 RAG
+        if state.get("sources"):
+            src = state["sources"]
+            hits_fb = [{"paper_title": s.get("title"), "page": s.get("page"),
+                        "text": s.get("text_full") or s.get("snippet", "")} for s in src]
+            full = answer._extractive_answer(hits_fb)
+            yield {"type": "status", "stage": "fallback",
+                   "message": f"工具规划异常（{type(exc).__name__}），已降级为抽取式证据回答"}
+            yield {"type": "token", "text": full}
+            cited_fb = set(answer.cited_indices(full))
+            for s in src:
+                s["used"] = s["index"] in cited_fb
+            public = [{k: v for k, v in s.items() if k != "text_full"} for s in src]
+            yield {"type": "sources", "sources": public}
+            issues_fb = [{"level": "warn", "type": "fallback",
+                          "message": f"工具规划异常（{type(exc).__name__}），当前为抽取式兜底答案"}]
+            confidence_fb = min(answer._confidence(hits_fb, cited_fb), 0.35)
+            yield {"type": "guard", "issues": issues_fb, "confidence": confidence_fb}
+            yield {"type": "done", "answer": full, "sources": public, "guard": issues_fb,
+                   "confidence": confidence_fb, "agent": True, "steps": tool_steps}
+            return
         yield {"type": "thinking", "step": 0,
                "text": f"Function Calling 不可用（{type(exc).__name__}），降级为检索问答。"}
         async for event in answer.answer_stream(message, history=history, paper_ids=paper_ids):
@@ -129,19 +149,20 @@ async def run_stream(message: str, history: list[dict] | None = None,
     sources = state.get("sources", [])
     hits = [{"paper_title": s.get("title"), "page": s.get("page"),
              "text": s.get("text_full") or s.get("snippet", "")} for s in sources]
-    if hits:
-        issues = answer.verify(full, hits)
-    else:
-        issues = [{"level": "info", "type": "evidence",
-                   "message": "本次未检索原文片段，回答仅基于工具摘要，建议切换到问答获取可溯源证据。"}]
     full, removed = answer.strip_invalid_citations(full, len(sources))
+    issues = answer.verify(full, hits) if hits else [{
+        "level": "info", "type": "evidence",
+        "message": "本次未检索原文片段，回答仅基于工具摘要，建议切换到问答获取可溯源证据。"}]
     if removed:
-        issues.append({"level": "warn", "type": "citation",
-                       "message": f"已自动移除 {removed} 个指向不存在片段的引用"})
+        issues.append({"level": "info", "type": "citation",
+                       "message": f"已拦截并移除 {removed} 个越界引用"})
     cited = set(answer.cited_indices(full))
     for s in sources:
         s["used"] = s["index"] in cited
-    yield {"type": "guard", "issues": issues}
+    confidence = answer._confidence(hits, cited) if hits else 0.0
+    if answer._is_refusal(full):
+        confidence = min(confidence, 0.35)
+    yield {"type": "guard", "issues": issues, "confidence": confidence}
     yield {"type": "done", "answer": full.strip(),
            "sources": [{k: v for k, v in s.items() if k != "text_full"} for s in sources],
-           "guard": issues, "agent": True, "steps": tool_steps}
+           "guard": issues, "confidence": confidence, "agent": True, "steps": tool_steps}

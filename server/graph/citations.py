@@ -23,7 +23,7 @@ def normalize(text: str) -> str:
 
 def match_references() -> dict:
     """返回 {edges: [...], matched: n, total: n}，并回写 refs.matched_paper_id。"""
-    papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] != "error"]
+    papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
     by_arxiv = {p["arxiv_id"]: p for p in papers if p.get("arxiv_id")}
     titles = [(p, normalize(p.get("title") or p["filename"])) for p in papers]
 

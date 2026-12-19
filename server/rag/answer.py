@@ -87,11 +87,12 @@ async def answer_stream(
                "message": "模型调用失败，已降级为抽取式证据回答"}
         yield {"type": "token", "text": full}
 
-    issues = verify(full, used_hits)
+    # 先清理越界引用，再做校验：避免同时报“越界 error”和“已移除 warn”
     full, removed = strip_invalid_citations(full, len(used_hits))
+    issues = verify(full, used_hits)
     if removed:
-        issues.append({"level": "warn", "type": "citation",
-                       "message": f"已自动移除 {removed} 个指向不存在片段的引用"})
+        issues.append({"level": "info", "type": "citation",
+                       "message": f"已拦截并移除 {removed} 个越界引用"})
     if fallback:
         issues.append({"level": "warn", "type": "fallback",
                        "message": f"模型异常（{fallback}），当前为抽取式兜底答案。"})
@@ -144,7 +145,7 @@ def strip_invalid_citations(text: str, n: int) -> tuple[str, int]:
 
     def repl(m: re.Match) -> str:
         nonlocal removed
-        parts = [p.strip() for p in m.group(1).split(",") if p.strip()]
+        parts = [p.strip() for p in re.split(r"[,\s]+", m.group(1)) if p.strip()]
         if not parts or not all(re.fullmatch(r"S\d+", p) for p in parts):
             return m.group(0)
         keep = []

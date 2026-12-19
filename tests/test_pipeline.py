@@ -124,6 +124,19 @@ async def main() -> None:
     cleaned, removed = answer.strip_invalid_citations("A [S1, S9] B [S2,S3]", 1)
     check("多引用越界只保留合法编号",
           " ".join(cleaned.split()) == "A [S1] B" and removed == 3)
+    spaced, spaced_removed = answer.strip_invalid_citations("A [S1 S9] B", 3)
+    check("空格分隔的多引用可清理",
+          " ".join(spaced.split()) == "A [S1] B" and spaced_removed == 1)
+
+    from server.graph.analysis import _strip_numeric_citations
+    from server.writing import copilot as writing
+
+    num_clean, num_removed = _strip_numeric_citations("[1] [9] [1,9] [8-10]", 5)
+    check("综述数字引用越界清理",
+          num_clean.strip() == "[1]  [1]" and num_removed == 5)
+    cite_clean, cite_removed = writing.strip_numeric_citations("[1] [1,2] [1-3] [9]", {1, 2, 3})
+    check("写作 [1,2] 与 [1-3] 引用清理",
+          cite_clean.strip() == "[1] [1, 2] [1, 2, 3]" and cite_removed == 1)
 
     print("[7] 拒答与数值校验")
     refuse_issues = answer.verify("无法从当前文献库中找到明确依据。", [{"text": "无关片段"}])

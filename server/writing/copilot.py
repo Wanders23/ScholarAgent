@@ -19,6 +19,39 @@ OUTLINE_PROMPT = """你是顶级学术导师。请基于给定主题与本地文
 5. 使用 Markdown 标题与列表，语言严谨、不要空话。"""
 
 
+def strip_numeric_citations(text: str, valid: set[int]) -> tuple[str, int]:
+    """清理 [1] / [1, 2] / [1-3] 形式的引用，只保留 valid 中的编号。"""
+    removed = 0
+
+    def expand(block: str) -> list[int]:
+        nums: list[int] = []
+        for part in re.split(r"[,\s]+", block.strip()):
+            if not part:
+                continue
+            m = re.fullmatch(r"(\d+)-(\d+)", part)
+            if m:
+                a, b = int(m.group(1)), int(m.group(2))
+                if a <= b and b - a <= 50:
+                    nums.extend(range(a, b + 1))
+                continue
+            if part.isdigit():
+                nums.append(int(part))
+        return nums
+
+    def repl(m: re.Match) -> str:
+        nonlocal removed
+        nums = expand(m.group(1))
+        if not nums:
+            return m.group(0)
+        keep = [x for x in nums if x in valid]
+        removed += len(nums) - len(keep)
+        if not keep:
+            return ""
+        return "[" + ", ".join(str(x) for x in keep) + "]"
+
+    return re.sub(r"\[([0-9,\-\s]+)\]", repl, text), removed
+
+
 async def outline_stream(topic: str) -> AsyncIterator[dict]:
     try:
         hits = await hybrid.retrieve(topic, k=6)
@@ -27,6 +60,15 @@ async def outline_stream(topic: str) -> AsyncIterator[dict]:
     context, _ = hybrid.context_block(hits, max_chars=5000)
     context = context or "（当前文献库为空）"
     papers = [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
+    # 补全全部允许引用文献的摘要，避免框架引用了上下文里没出现过的文献
+    supplements = []
+    for p in papers:
+        abstract = (p.get("abstract") or "").strip()
+        if abstract:
+            supplements.append(f"《{p.get('title')}》摘要：{abstract[:400]}")
+    if supplements:
+        context = (context + "\n\n【文献摘要补充（覆盖全部允许引用文献）】\n"
+                   + "\n\n".join(supplements))[:12000]
     refs = [f"[{i}] {p.get('title')}（{p.get('authors') or '作者未知'}，{p.get('year') or '年份未知'}）"
             for i, p in enumerate(papers, start=1)]
     ref_text = "\n".join(refs) or "（无，请在正文中避免引用编号）"
@@ -44,7 +86,7 @@ async def outline_stream(topic: str) -> AsyncIterator[dict]:
 
     valid = {i for i in range(1, len(papers) + 1)}
     original = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
-    full, removed = _strip_refs(full, valid)
+    full, removed = strip_numeric_citations(full, valid)
     cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
     yield {
         "type": "refs",
@@ -58,19 +100,6 @@ async def outline_stream(topic: str) -> AsyncIterator[dict]:
         yield {"type": "guard", "removed": removed,
                "message": f"已移除 {removed} 个不在本地文献库中的引用编号"}
     yield {"type": "done", "answer": full}
-
-
-def _strip_refs(text: str, valid: set[int]) -> tuple[str, int]:
-    removed = 0
-
-    def repl(m: re.Match) -> str:
-        nonlocal removed
-        if int(m.group(1)) in valid:
-            return m.group(0)
-        removed += 1
-        return ""
-
-    return re.sub(r"\[(\d+)\]", repl, text), removed
 
 
 DRAFT_PROMPT = """你是学术写作助手。请基于本地文献证据，写一篇中文论文草稿（Markdown）：
@@ -147,18 +176,9 @@ async def draft_stream(topic: str, paper_ids: list[str] | None = None) -> AsyncI
         yield {"type": "token", "text": tok}
 
     valid = {i for i in range(1, len(papers) + 1)}
-    cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
-    invalid = sorted(cited - valid)
-    removed = 0
-
-    def repl(m: re.Match) -> str:
-        nonlocal removed
-        if int(m.group(1)) in valid:
-            return m.group(0)
-        removed += 1
-        return ""
-
-    full = re.sub(r"\[(\d+)\]", repl, full).strip()
+    invalid = sorted({int(x) for x in re.findall(r"\[(\d+)\]", full)} - valid)
+    full, removed = strip_numeric_citations(full, valid)
+    full = full.strip()
     cited = {int(x) for x in re.findall(r"\[(\d+)\]", full)}
     references = "\n\n## 参考文献\n" + "\n".join(
         _ref_entry(r["index"], p) for r, p in zip(refs, papers))

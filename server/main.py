@@ -44,6 +44,15 @@ async def lifespan(_: FastAPI):
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_FILES = 10
 
+
+async def safe_sse(gen):
+    """给流式生成器统一兜底：异常转成 error 事件，避免连接中断。"""
+    try:
+        async for item in gen:
+            yield item
+    except Exception as exc:  # noqa: BLE001
+        yield {"type": "error", "message": f"流式生成失败：{type(exc).__name__}: {exc}"}
+
 app = FastAPI(title="ScholarAgent API", version="2.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
@@ -91,6 +100,10 @@ async def upload(files: list[UploadFile] = File(...)):
         raise HTTPException(400, f"单次最多上传 {MAX_FILES} 个文件")
     for f in files:
         name = Path(f.filename or "untitled.pdf").name  # 防路径穿越
+        if getattr(f, "size", None) and f.size > MAX_UPLOAD_BYTES:
+            results.append({"filename": name,
+                            "error": f"文件超过 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB 限制"})
+            continue
         data = await f.read()
         if len(data) > MAX_UPLOAD_BYTES:
             results.append({"filename": name,
@@ -198,7 +211,7 @@ async def version_diff_summary(pid: str, other: str):
             yield {"type": "token", "text": tok}
         yield {"type": "done"}
 
-    return sse_response(gen())
+    return sse_response(safe_sse(gen()))
 
 
 # ---------------------------------------------------------------- RAG
@@ -255,7 +268,7 @@ async def translate_stream(req: TranslateReq):
             yield {"type": "token", "text": tok}
         yield {"type": "done"}
 
-    return sse_response(gen())
+    return sse_response(safe_sse(gen()))
 
 
 class PageTranslateReq(BaseModel):
@@ -353,12 +366,12 @@ async def graph():
 
 @app.post("/api/graph/survey")
 async def graph_survey():
-    return sse_response(analysis.survey_stream())
+    return sse_response(safe_sse(analysis.survey_stream()))
 
 
 @app.post("/api/graph/future")
 async def graph_future():
-    return sse_response(analysis.future_work_stream())
+    return sse_response(safe_sse(analysis.future_work_stream()))
 
 
 # ---------------------------------------------------------------- 写作
@@ -368,7 +381,7 @@ class OutlineReq(BaseModel):
 
 @app.post("/api/writing/outline")
 async def writing_outline(req: OutlineReq):
-    return sse_response(copilot.outline_stream(req.topic))
+    return sse_response(safe_sse(copilot.outline_stream(req.topic)))
 
 
 class DraftReq(BaseModel):
@@ -378,7 +391,7 @@ class DraftReq(BaseModel):
 
 @app.post("/api/writing/draft")
 async def writing_draft(req: DraftReq):
-    return sse_response(copilot.draft_stream(req.topic, req.paper_ids or None))
+    return sse_response(safe_sse(copilot.draft_stream(req.topic, req.paper_ids or None)))
 
 
 class ExportReq(BaseModel):

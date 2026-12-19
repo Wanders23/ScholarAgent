@@ -65,7 +65,7 @@ async def chat(
     return (resp.choices[0].message.content or "").strip()
 
 
-RETRYABLE_STATUS = {402, 429, 500, 502, 503, 504}
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
 def _status_of(exc: Exception) -> int | None:
@@ -98,6 +98,9 @@ async def _retry(factory, attempts: int = 3):
         except Exception as exc:  # noqa: BLE001
             last = exc
             status = _status_of(exc)
+            if status == 402:
+                # 余额不足重试也无意义，立即给出可读原因
+                raise RuntimeError(f"{_classify(exc)}：{exc}") from exc
             if status not in RETRYABLE_STATUS or i == attempts - 1:
                 raise RuntimeError(f"{_classify(exc)}：{exc}") from exc
             await asyncio.sleep(1.2 * (i + 1))
@@ -188,7 +191,7 @@ async def embed_query(text: str) -> list[float]:
 # ------------------------------------------------------------------ 视觉 OCR
 async def vision_extract(image_png: bytes, prompt: str) -> str:
     """用多模态模型识别扫描页（需在 .env 配置 VISION_MODEL）。"""
-    model = settings.vision_model or ("gpt-4o-mini" if settings.llm_provider == "openai" else "")
+    model = settings.vision_model
     if not model:
         raise RuntimeError("未配置 VISION_MODEL，无法使用视觉 OCR")
     b64 = base64.b64encode(image_png).decode()
@@ -220,9 +223,10 @@ async def health(force: bool = False) -> dict:
                 r.raise_for_status()
                 names = [m["name"] for m in r.json().get("models", [])]
                 detail = f"Ollama 在线，模型：{', '.join(names)}"
-                ok = any(n.split(":")[0] == settings.llm_name.split(":")[0] for n in names)
+                target = settings.llm_name
+                ok = any(n == target for n in names)
                 if not ok:
-                    detail += f"（未找到 {settings.llm_name}）"
+                    detail += f"（未找到 {target}）"
         else:
             await asyncio.sleep(0)
             resp = await client().models.list()
