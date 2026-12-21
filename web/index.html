@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ScholarAgent · 意图驱动的全流程科研助手</title>
-<link rel="stylesheet" href="/assets/app.css?v=20261221a">
+<link rel="stylesheet" href="/assets/app.css?v=20261221b">
 <script src="/vendor/pdf.min.js"></script>
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/echarts.min.js"></script>
@@ -204,6 +204,8 @@
               <h3>局域引用图谱</h3>
               <div class="card-actions">
                 <span class="chip" id="graphChip">0 节点</span>
+                <button class="ghost-sm" onclick="expandGraphExternal()">展开全部外部节点</button>
+                <button class="ghost-sm" onclick="collapseGraphExternal()">仅看 Top 12 外部节点</button>
                 <button class="ghost-sm" id="graphRefresh">重新计算</button>
               </div>
             </div>
@@ -332,8 +334,8 @@
 <div class="float-btn hidden" id="floatTranslate">翻译选中</div>
 
 <script src="/vendor/mermaid.min.js"></script>
-<script src="/assets/app.js?v=20261221a"></script>
-<script src="/assets/reader.js?v=20261221a"></script>
-<script src="/assets/views.js?v=20261221a"></script>
+<script src="/assets/app.js?v=20261221b"></script>
+<script src="/assets/reader.js?v=20261221b"></script>
+<script src="/assets/views.js?v=20261221b"></script>
 </body>
 </html>

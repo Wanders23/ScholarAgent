@@ -21,6 +21,25 @@ from . import citations
 PALETTE = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#b91c1c", "#0369a1", "#65a30d", "#db2777"]
 MAX_EXTERNAL = 30
 
+JUNK_TITLE_RE = re.compile(
+    r"^(journal of|proceedings of|ieee transactions|acm transactions|arxiv preprint|preprint\b)",
+    re.I,
+)
+
+
+def clean_paper_title(title: str, filename: str = "", fallback_id: str = "") -> str:
+    """清洗误解析的标题：去掉开头期刊/卷期页串，脏标题回退为文件名或 id。"""
+    t = re.sub(r"\s+", " ", (title or "")).strip()
+    t = re.sub(
+        r"^(?:journal of|proceedings of)[^.;:]{0,120}?(?:\b\d{4}\b)?\s*",
+        "",
+        t,
+        flags=re.I,
+    ).strip()
+    if not t or JUNK_TITLE_RE.match(t) or re.fullmatch(r"[\d\s\-–,.()]+", t):
+        t = (filename or fallback_id or "untitled").rsplit(".", 1)[0]
+    return t[:120]
+
 
 def _papers() -> list[dict]:
     return [p for p in db.list_papers() if p.get("is_latest", 1) and p["status"] == "ready"]
@@ -70,8 +89,11 @@ def _external_refs(papers: list[dict]) -> tuple[list[dict], list[dict]]:
     for key, group in ranked[:MAX_EXTERNAL]:
         first = group["refs"][0]
         raw = first.get("raw") or ""
-        title = (first.get("title") or re.sub(r"\s+", " ", raw))[:110].strip()
-        if len(title) < 15:  # 过滤只解析出 “Scale.” 之类的残缺条目
+        raw_title = (first.get("title") or re.sub(r"\s+", " ", raw))[:110].strip()
+        if len(raw_title) < 15:  # 过滤只解析出 “Scale.” 之类的残缺条目
+            continue
+        title = clean_paper_title(raw_title, "", key)
+        if len(title) < 4:
             continue
         ref_arxiv = (first.get("arxiv_id") or "").strip()
         nid = "ext-" + hashlib.md5(key.encode("utf-8")).hexdigest()[:8]
@@ -144,7 +166,7 @@ async def analyze(semantic_fallback: bool = True, include_external: bool = True)
         role = _role(pid, G, pagerank, betweenness)
         nodes.append({
             "id": pid,
-            "title": p.get("title") or p["filename"],
+            "title": clean_paper_title(p.get("title") or "", p.get("filename") or "", p["id"]),
             "filename": p["filename"],
             "year": p.get("year") or "",
             "authors": p.get("authors") or "",

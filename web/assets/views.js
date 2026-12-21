@@ -272,16 +272,36 @@ async function openSource(pid, page, bbox) {
 }
 
 /* ============================ 图谱 ============================ */
+function cleanGraphTitle(node) {
+  // 去掉误解析进标题的 arXiv 前缀 / 期刊卷期串；脏标题回退为文件名或 id
+  let t = (node.shortTitle || node.title || node.filename || node.id || '').trim();
+  t = t.replace(/^arXiv:\s*\S+/i, '').trim();
+  t = t.replace(/^Journal of [^,，;；]{3,120}?\s*[\d()\-\s]*$/i, '').trim();
+  if (!t || /^Journal of\b/i.test(t) || /^Proceedings of\b/i.test(t) || t.length < 2) {
+    t = (node.filename || node.id || '').replace(/\.pdf$/i, '');
+  }
+  return t;
+}
+
 const Graph = {
   chart: null,
   loaded: false,
   data: null,
+  externalLimit: 12,
   COLORS: ['#2563eb', '#0d9488', '#c2410c', '#7c3aed', '#b91c1c', '#0369a1', '#65a30d', '#db2777'],
 
   init() {
     document.getElementById('graphRefresh').onclick = () => this.load(true);
     document.getElementById('surveyBtn').onclick = () => this.survey();
     document.getElementById('futureBtn').onclick = () => this.future();
+    window.expandGraphExternal = () => {
+      Graph.externalLimit = Infinity;
+      if (Graph.data) Graph.render(Graph.data);
+    };
+    window.collapseGraphExternal = () => {
+      Graph.externalLimit = 12;
+      if (Graph.data) Graph.render(Graph.data);
+    };
     window.addEventListener('resize', () => this.chart && this.chart.resize());
   },
 
@@ -306,74 +326,90 @@ const Graph = {
   },
 
   render(data) {
-    const st0 = data.stats || {};
-    document.getElementById('graphChip').textContent =
-      `${st0.papers || 0} 篇 · ${st0.external_nodes || 0} 外部 · ${data.links.length} 边`;
+    this.data = data;
     const el = document.getElementById('graphChart');
     if (!data.nodes.length) {
       if (this.chart) { this.chart.dispose(); this.chart = null; }
       el.innerHTML = '<div class="empty-mini" style="padding-top:120px">文献库为空，请先上传论文</div>';
       return;
     }
+    // 外部节点默认只显示 Top 12（按被库内引用次数排序），避免作者串铺满画布
+    const externalAll = data.nodes.filter((n) => n.external)
+      .sort((a, b) => (b.in_citations || 0) - (a.in_citations || 0));
+    const limit = this.externalLimit === Infinity
+      ? externalAll.length
+      : (Number.isFinite(this.externalLimit) ? this.externalLimit : 12);
+    const libraryNodes = data.nodes.filter((n) => !n.external);
+    const external = externalAll.slice(0, limit);
+    const shown = libraryNodes.concat(external);
+    const shownIds = new Set(shown.map((n) => n.id));
+    document.getElementById('graphChip').textContent =
+      `${libraryNodes.length} 篇 · ${external.length}/${externalAll.length} 外部 · ${data.links.length} 边`;
     if (!el.querySelector('canvas')) el.innerHTML = '';
     if (!this.chart) this.chart = echarts.init(el);
-    const cats = [...new Set(data.nodes.map((n) => n.community))].map((c) => ({ name: `社区 ${c + 1}` }));
-    const nodes = data.nodes.map((n) => {
+    const maxPr = Math.max(...libraryNodes.map((n) => n.pagerank || 0), 0.0001);
+    const topPr = libraryNodes.slice().sort((a, b) => (b.pagerank || 0) - (a.pagerank || 0))[0];
+    const nodes = shown.map((n) => {
       const ext = !!n.external;
+      const title = cleanGraphTitle(n);
+      const isTop = !ext && topPr && n.id === topPr.id;
       return {
         id: n.id,
-        name: ext && n.title.length > 22 ? `${n.title.slice(0, 22)}…` : n.title,
-        fullTitle: n.title,
+        name: title.length > 20 ? `${title.slice(0, 20)}…` : title,
+        fullTitle: title,
         value: n.pagerank,
-        symbolSize: ext ? 9 + Math.min(n.in_citations, 12) * 3.4
-          : 18 + Math.sqrt(n.pagerank) * 120 + n.in_citations * 2,
-        category: n.community,
+        symbolSize: ext ? 7 : 26 + ((n.pagerank || 0) / maxPr) * 26,
         itemStyle: ext ? {
-          color: '#e2e8f0', borderColor: '#94a3b8', borderWidth: 1.2, borderType: 'dashed',
+          color: '#cbd5e1', borderColor: '#94a3b8', borderWidth: 1, borderType: 'dashed', opacity: 1,
         } : {
           color: this.COLORS[n.community % this.COLORS.length],
-          borderColor: n.role === 'seminal' ? '#0f172a' : '#fff',
-          borderWidth: n.role === 'seminal' ? 2.4 : 1.2,
+          borderColor: isTop ? '#111827' : '#ffffff',
+          borderWidth: isTop ? 2.2 : 1,
+          opacity: 1,
         },
-        label: ext ? { show: true, color: '#94a3b8', fontSize: 9.5 } : { show: true },
+        label: { show: !ext },
         meta: n,
       };
     });
-    const links = data.links.map((l) => ({
-      source: l.source,
-      target: l.target,
-      lineStyle: {
-        color: l.kind === 'semantic' ? '#cbd5e1' : '#94a3b8',
-        type: l.kind === 'semantic' ? 'dashed' : 'solid',
-        width: l.kind === 'semantic' ? 1 : 1.6,
-        curveness: 0.12,
-        opacity: 0.9,
-      },
-      kind: l.kind,
-      evidence: l.evidence,
-    }));
+    const links = data.links
+      .filter((l) => shownIds.has(l.source) && shownIds.has(l.target))
+      .map((l) => ({
+        source: l.source,
+        target: l.target,
+        lineStyle: {
+          color: l.kind === 'semantic' ? '#cbd5e1' : '#94a3b8',
+          type: l.kind === 'semantic' ? 'dashed' : 'solid',
+          width: l.kind === 'semantic' ? 1 : 1.2,
+          curveness: 0.12,
+          opacity: 0.75,
+        },
+        kind: l.kind,
+        evidence: l.evidence,
+      }));
     this.chart.setOption({
       backgroundColor: 'transparent',
+      animationDurationUpdate: 300,
       tooltip: {
+        confine: true,
         formatter: (p) => {
           if (p.dataType === 'edge') return `引用关系：${SA.esc(p.data.evidence || '')}`;
           const m = p.data.meta || {};
           if (m.external) {
-            return `<b>${SA.esc(m.title || '')}</b><br/>
+            return `<b>${SA.esc(cleanGraphTitle(m))}</b><br/>
               外部引用文献（未入库）<br/>
               被库内 ${m.in_citations} 篇论文引用${m.year ? ` · ${m.year}` : ''}<br/>
               ${m.paper_id ? '库中存在历史版本，点击可打开' : m.arxiv_id ? '点击可下载入库' : '无 arXiv 编号'}`;
           }
-          return `<b>${SA.esc(m.title || '')}</b><br/>
+          return `<b>${SA.esc(cleanGraphTitle(m))}</b><br/>
             年份：${m.year || '未知'} · 角色：${roleName(m.role)}<br/>
             PageRank：${m.pagerank} · 被引 ${m.in_citations} · 出引 ${m.out_citations}<br/>
             介数中心性：${m.betweenness}`;
         },
       },
-      legend: { data: cats.map((c) => c.name), bottom: 0, type: 'scroll' },
+      legend: { show: false },
       series: [{
         type: 'graph', layout: 'force', roam: true, draggable: true,
-        categories: cats,
+        top: 24, bottom: 78, left: 12, right: 12,
         data: nodes, links,
         force: { repulsion: 420, edgeLength: [90, 180], gravity: 0.08 },
         label: { show: true, position: 'right', fontSize: 10.5, color: '#334155' },
@@ -441,12 +477,16 @@ const Graph = {
           <div class="tl-body">${t.papers} 篇：${SA.esc(t.titles.join('；'))}</div></div>`).join('')
       : '<div class="empty-mini">缺少年份信息</div>';
 
+    const comms = [...new Set(data.nodes.filter((n) => !n.external).map((n) => n.community))]
+      .sort((a, b) => a - b);
+    const commHtml = comms.map((c) =>
+      `<span><i style="background:${this.COLORS[c % this.COLORS.length]}"></i>社区 ${c + 1}</span>`).join('');
     document.getElementById('graphLegend').innerHTML = `
       <span><i style="background:#0f172a"></i>基石论文（PageRank 最高）</span>
       <span><i style="background:#e2e8f0;border:1px dashed #94a3b8"></i>外部引用（未入库，可点击入库）</span>
       <span><i style="background:#94a3b8"></i>引用边（实线）</span>
       <span><i style="background:#cbd5e1"></i>语义亲缘（虚线）</span>
-      <span>节点大小 ∝ PageRank / 被引次数</span>`;
+      <span>节点大小 ∝ PageRank / 被引次数</span>${commHtml}`;
   },
 
   async survey() {
