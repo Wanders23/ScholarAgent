@@ -316,9 +316,67 @@ def profile_csv(data: bytes) -> dict:
     }
 
 
+CHART_TYPES = ("line", "bar", "area", "scatter", "pie", "radar")
+
+
+def resolve_chart_axes(prof: dict, chart_type: str, x: str | None,
+                       y: list[str] | None) -> tuple[str, list[str]]:
+    """把前端传来的 X/Y 校正成可用坐标轴：排除 X=Y 退化、校验图类型对列的要求。"""
+    chart_type = chart_type if chart_type in CHART_TYPES else "line"
+    df: pd.DataFrame = prof["raw"]
+    cols = [str(c) for c in df.columns]
+    numeric = [str(c) for c in prof.get("numeric_columns", [])]
+    y = [str(v) for v in (y or []) if str(v) in cols]
+
+    # 排除 X 轴列，避免 epoch -> epoch 这种退化
+    if x is None:
+        cat = [c for c in cols if c not in numeric and c not in y]
+        x = cat[0] if cat else next((c for c in cols if c not in y), cols[0])
+    if x not in cols:
+        x = cols[0]
+    y = [c for c in y if c != x]
+
+    if chart_type == "pie":
+        if len(y) > 1:
+            y = y[:1]
+        if not y:
+            y = [c for c in numeric if c != x][:1]
+        if not y:
+            raise ValueError("饼图需要至少 1 个数值指标列")
+        if (df[y[0]].dropna() < 0).any():
+            raise ValueError("饼图数值列不能包含负数")
+        return x, y
+
+    if chart_type == "radar":
+        cand = [c for c in numeric if c != x]
+        if len(y) < 2:
+            y = [c for c in cand if c not in y][: max(0, 2 - len(y))] + y
+        if len(y) < 2:
+            raise ValueError("雷达图至少需要 2 个数值指标列")
+        return x, y[:6]
+
+    if chart_type == "scatter":
+        if x not in numeric:
+            raise ValueError("散点图横轴必须是数值列")
+        if not y:
+            y = [c for c in numeric if c != x][:1]
+        if not y:
+            raise ValueError("散点图至少需要 1 个数值 Y 列")
+        return x, y[:5]
+
+    # line / bar / area
+    if not y:
+        y = [c for c in numeric if c != x][:2]
+    if not y:
+        y = [c for c in cols if c != x][:1]
+    if not y or y == [x]:
+        raise ValueError("请选择与横轴不同的 Y 轴指标列")
+    return x, y[:5]
+
+
 def chart_option(prof: dict, chart_type: str, x: str | None, y: list[str]) -> dict:
     df: pd.DataFrame = prof["raw"]
-    chart_type = chart_type if chart_type in ("line", "bar", "area", "scatter", "pie", "radar") else "line"
+    chart_type = chart_type if chart_type in CHART_TYPES else "line"
     numeric = prof["numeric_columns"]
     if not y:
         y = numeric[:1]
@@ -388,6 +446,7 @@ def chart_option(prof: dict, chart_type: str, x: str | None, y: list[str]) -> di
 
 async def caption(prof: dict, chart_type: str, x: str, y: list[str]) -> str:
     df: pd.DataFrame = prof["raw"]
+    y = [c for c in y if c != x]
     stats = {}
     for col in y[:5]:
         s = pd.to_numeric(df[col], errors="coerce").dropna()
@@ -398,17 +457,42 @@ async def caption(prof: dict, chart_type: str, x: str, y: list[str]) -> str:
     prompt = (
         "你是学术论文作者。根据统计结果，为该数据图写一条符合学术规范的英文 Figure Caption（30-50 词），"
         "并附一句中文结论。只输出两行：第一行以 Figure 1. 开头，第二行以“结论：”开头。"
-        "trend 字段的定义是“末值减首值”：正值表示上升，负值表示下降，请据此描述趋势。不得编造统计量。\n"
-        f"图表类型：{chart_type}；横轴：{x}；纵轴：{', '.join(y)}；样本数：{len(df)}\n"
+        f"横轴 X={x}（仅作横轴，不是纵轴指标）；纵轴 Y={', '.join(y)}；样本数={len(df)}。"
+        "trend 字段的定义是“末值减首值”：正值表示上升，负值表示下降，请据此描述趋势。"
+        "不得编造统计量，不得把横轴当成纵轴指标描述。\n"
         f"统计：{json.dumps(stats, ensure_ascii=False)}"
     )
-    return await llm.chat([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=200)
+    text = await llm.chat([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=220)
+    # 后校验：模型偶尔会把横轴列当纵轴指标，命中则重写一次
+    if x and any(x in line and "纵轴" in line for line in text.splitlines()):
+        text = await llm.chat([
+            {"role": "user", "content": prompt + "\n注意：上次回答误把横轴列当成了纵轴指标，请只描述 Y 列趋势。"}
+        ], temperature=0.2, max_tokens=220)
+    return text
 
 
 def matplotlib_code(chart_type: str, x: str, y: list[str], title: str = "Figure 1") -> str:
+    y = [c for c in y if c and c != x]
+    if not y:
+        y = ["value"]
     cols = ", ".join(repr(c) for c in y[:5])
-    plot = f"plt.plot(df[{x!r}], df[c], marker='o', label=c)" if chart_type in ("line", "area") \
-        else f"plt.bar(df[{x!r}], df[c], label=c)"
+    if chart_type == "pie":
+        return f'''# 自动生成的复现脚本（ScholarAgent）
+import pandas as pd
+import matplotlib.pyplot as plt
+
+df = pd.read_csv("your_data.csv")
+plt.figure(figsize=(6, 4.2), dpi=200)
+plt.pie(df[{y[0]!r}], labels=df[{x!r}].astype(str), autopct="%1.1f%%")
+plt.title("{title}")
+plt.tight_layout()
+plt.savefig("figure1.png", bbox_inches="tight")
+'''
+    plot = (
+        f"plt.plot(df[{x!r}], df[c], marker='o', label=c)"
+        if chart_type in ("line", "area")
+        else f"plt.bar(df[{x!r}].astype(str), df[c], label=c)"
+    )
     return f'''# 自动生成的复现脚本（ScholarAgent）
 import pandas as pd
 import matplotlib.pyplot as plt

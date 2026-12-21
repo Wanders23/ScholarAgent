@@ -81,12 +81,20 @@ async def parse_pdf(data: bytes, filename: str) -> ParsedPaper:
                     parsed.page_texts[i] = t
             parsed.full_text = "\n".join(parsed.page_texts)
             parsed.char_count = len(parsed.full_text)
-            _fill_semantics(parsed, {})
-            _drop_title_heading(parsed)
-            # OCR 只有页级文本：标题层级（依赖字号）与 bbox 无法还原，
-            # 但参考文献必须基于识别后的正文重建，否则拿到的是占位页文本
-            parsed.refs = _extract_refs(None, parsed.toc, parsed.page_texts)
-            _build_chunks(parsed)
+            # OCR 成功后整篇重建：标题树/表格依赖原始 PDF 版面，引用与分块依赖识别文本
+            doc = fitz.open(stream=data, filetype="pdf")
+            try:
+                body_size = _detect_body_size(doc)
+                parsed.toc = _extract_toc(doc, body_size)
+                parsed.sections = _build_sections(parsed.toc, parsed.pages)
+                parsed.tables = _extract_tables(doc, parsed.pages)
+                parsed.tables_count = len(parsed.tables)
+                _fill_semantics(parsed, doc.metadata or {})
+                _drop_title_heading(parsed)
+                parsed.refs = _extract_refs(doc, parsed.toc, parsed.page_texts)
+                _build_chunks(parsed, doc)
+            finally:
+                doc.close()
     return parsed
 
 
@@ -109,10 +117,11 @@ def _parse_sync(data: bytes, filename: str) -> ParsedPaper:
     p.sections = _build_sections(p.toc, p.pages)
     p.tables = _extract_tables(doc, p.pages)
     p.tables_count = len(p.tables)
-    _fill_semantics(p, doc.metadata or {})
-    _drop_title_heading(p)
-    p.refs = _extract_refs(doc, p.toc, p.page_texts)
-    if not p.is_scanned:  # OCR 成功后在 parse_pdf 里再重建
+    if not p.is_scanned:
+        # 扫描件只有占位页文本，猜标题/作者会把占位内容写进元数据
+        _fill_semantics(p, doc.metadata or {})
+        _drop_title_heading(p)
+        p.refs = _extract_refs(doc, p.toc, p.page_texts)
         _build_chunks(p, doc)
     return p
 

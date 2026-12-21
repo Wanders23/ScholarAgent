@@ -9,6 +9,7 @@ RRF（Reciprocal Rank Fusion）不依赖两路分数量纲，是学术界常用�
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 
 from .. import db, llm
@@ -157,7 +158,18 @@ async def _llm_rerank(query: str, hits: list[dict]) -> list[dict]:
     )
     try:
         out = await llm.chat([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=80)
-        order = [int(x) for x in re.findall(r"\d+", out) if int(x) < len(hits)]
+        order: list[int] = []
+        m = re.search(r"\{[\s\S]*\}", out)
+        if m:
+            try:
+                data = json.loads(m.group(0))
+                order = [int(x) for x in data.get("order", []) if int(x) < len(hits)]
+            except (json.JSONDecodeError, TypeError, ValueError):
+                order = []
+        if not order:
+            # 模型常忽略 JSON 要求、直接回 “3, 1, 5”：退化为按行抽取数字
+            line = next((ln for ln in out.splitlines() if re.search(r"\d", ln)), "")
+            order = [int(x) for x in re.findall(r"\d+", line) if int(x) < len(hits)]
         seen: set[int] = set()
         ranked = []
         for i in order:

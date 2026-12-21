@@ -52,15 +52,15 @@ SCHEMA_VERSION = 2
 PROMPT_HASH = hashlib.sha1(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
 
 
-def _evidence(paper_id: str) -> tuple[str, dict[int, str]]:
-    """返回 (注入提示词的证据文本, 注入片段的归一化页面文本)。
+def _evidence(paper_id: str) -> tuple[str, set[int], dict[int, str]]:
+    """返回 (注入提示词的证据文本, 覆盖页码集合, 注入片段的页面原文)。
 
     校验只能以真正注入的片段为准：模型没见过的正文不算证据，
     否则“页码正确但原文根本没进提示词”的臆造 quote 也会被误判为已核验。
     """
     chunks = db.chunks_of(paper_id)
     if not chunks:
-        return "", {}
+        return "", set(), {}
 
     scored: list[tuple[int, dict]] = []
     for c in chunks:
@@ -101,7 +101,7 @@ def _evidence(paper_id: str) -> tuple[str, dict[int, str]]:
     for c, piece in pairs:
         body = piece.split("\n", 1)[1] if "\n" in piece else piece
         injected[c["page"]] = (injected.get(c["page"], "") + "\n" + body).strip()
-    return "\n\n".join(piece for _, piece in pairs), {p: _norm(t) for p, t in injected.items()}
+    return "\n\n".join(piece for _, piece in pairs), set(injected), injected
 
 
 # ------------------------------------------------------------------ 抽取
@@ -179,10 +179,10 @@ def _verify_cell(raw: dict, pages: set[int], norm_pages: dict[int, str]) -> dict
 
 
 async def extract_one(paper: dict) -> dict:
-    evidence, norm_pages = _evidence(paper["id"])
+    evidence, pages, injected_by_page = _evidence(paper["id"])
     if not evidence:
         raise ValueError("该文献没有可用正文片段（可能为扫描件或未完成解析）")
-    pages = set(norm_pages)
+    norm_pages = {page: _norm(text) for page, text in injected_by_page.items()}
 
     user = (f"标题：{paper.get('title') or paper.get('filename')}\n"
             f"作者：{paper.get('authors') or '未知'}\n年份：{paper.get('year') or '未知'}\n\n"

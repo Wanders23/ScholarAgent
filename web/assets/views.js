@@ -835,6 +835,10 @@ function renderDotPreview(code) {
 
   renderControls() {
     const p = this.profile;
+    if (!this._resizeBound) {
+      this._resizeBound = true;
+      window.addEventListener('resize', () => this.chart && this.chart.resize());
+    }
     const numeric = p.numeric_columns;
     const all = p.columns.map((c) => c.name);
     const box = document.getElementById('vizControls');
@@ -850,12 +854,28 @@ function renderDotPreview(code) {
       </select>
       <span class="hint">${p.rows} 行 · ${p.columns.length} 列 · 缺失值 ${p.columns.reduce((s, c) => s + c.missing, 0)}</span>`;
     ['vizType', 'vizX', 'vizY'].forEach((id) => {
-      document.getElementById(id).onchange = () => this.renderChart();
+      document.getElementById(id).onchange = (ev) => {
+        // X 轴变化时重建 Y 选项，避免出现 epoch -> epoch 的退化选择
+        if (id === 'vizX') this.syncYOptions();
+        this.renderChart();
+      };
     });
     const table = `<table class="profile-table"><thead><tr><th>列</th><th>类型</th><th>缺失</th></tr></thead>
       <tbody>${p.columns.map((c) => `<tr><td>${SA.esc(c.name)}</td><td>${SA.esc(c.dtype)}</td>
         <td>${c.missing}</td></tr>`).join('')}</tbody></table>`;
     box.insertAdjacentHTML('beforeend', table);
+  },
+
+  syncYOptions() {
+    const p = this.profile;
+    if (!p) return;
+    const x = document.getElementById('vizX').value;
+    const sel = document.getElementById('vizY');
+    const keep = new Set([...sel.selectedOptions].map((o) => o.value));
+    const numeric = p.numeric_columns.filter((c) => c !== x);
+    const chosen = numeric.length ? numeric : p.columns.map((c) => c.name);
+    sel.innerHTML = chosen.map((c, i) =>
+      `<option ${(keep.has(c) || (i === 0 && !keep.size)) ? 'selected' : ''}>${SA.esc(c)}</option>`).join('');
   },
 
   async renderChart() {
@@ -867,13 +887,14 @@ function renderDotPreview(code) {
       const res = await SA.post('/api/viz/chart',
         { dataset_id: this.dataset, chart_type: type, x, y });
       const el = document.getElementById('vizChart');
-      el.innerHTML = '';
       if (!this.chart) this.chart = echarts.init(el);
-      this.chart.clear();
+      else this.chart.clear();
       this.chart.setOption(res.option, true);
+      this.chart.resize();
       document.getElementById('vizCode').textContent = res.code;
-      this.lastReq = { chart_type: type, x, y: res.y };
+      this.lastReq = { chart_type: type, x: res.x, y: res.y };
     } catch (e) {
+      // 后端会返回 400（如“请选择与横轴不同的 Y 轴指标列”），直接展示原因
       SA.toast(`绘图失败：${e.message}`, 'error');
     }
   },

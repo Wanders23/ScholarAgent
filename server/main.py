@@ -424,6 +424,8 @@ def _prof_public(prof: dict) -> dict:
 
 @app.post("/api/viz/upload")
 async def viz_upload(file: UploadFile = File(...)):
+    if getattr(file, "size", None) and file.size > copilot.MAX_CSV_BYTES:
+        raise HTTPException(400, f"CSV 超过 {copilot.MAX_CSV_BYTES // (1024 * 1024)}MB 限制")
     data = await file.read()
     try:
         prof = copilot.profile_csv(data)
@@ -452,21 +454,28 @@ def _load_dataset(ds: str):
 @app.post("/api/viz/chart")
 async def viz_chart(req: ChartReq):
     prof = _load_dataset(req.dataset_id)
-    x = req.x or next((str(c) for c in prof["raw"].columns if str(c) not in req.y), None)
-    option = copilot.chart_option(prof, req.chart_type, x, req.y)
+    try:
+        x, y = copilot.resolve_chart_axes(prof, req.chart_type, req.x, req.y)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    option = copilot.chart_option(prof, req.chart_type, x, y)
     return {
         "option": option,
         "x": x,
-        "y": req.y or prof["numeric_columns"][:1],
-        "code": copilot.matplotlib_code(req.chart_type, x or "", req.y or prof["numeric_columns"][:1]),
+        "y": y,
+        "code": copilot.matplotlib_code(req.chart_type, x, y),
     }
 
 
 @app.post("/api/viz/caption")
 async def viz_caption(req: ChartReq):
     prof = _load_dataset(req.dataset_id)
-    x = req.x or next((str(c) for c in prof["raw"].columns if str(c) not in req.y), None)
-    return {"caption": await copilot.caption(prof, req.chart_type, x or "", req.y)}
+    try:
+        x, y = copilot.resolve_chart_axes(prof, req.chart_type, req.x, req.y)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"caption": await copilot.caption(prof, req.chart_type, x, y),
+            "x": x, "y": y}
 
 
 # ---------------------------------------------------------------- arXiv
