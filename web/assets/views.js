@@ -283,6 +283,12 @@ function cleanGraphTitle(node) {
   return t;
 }
 
+function normalizeCommunity(v) {
+  if (v === null || v === undefined || v === '') return 0;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
 const Graph = {
   chart: null,
   loaded: false,
@@ -347,6 +353,14 @@ const Graph = {
       `${libraryNodes.length} 篇 · ${external.length}/${externalAll.length} 外部 · ${data.links.length} 边`;
     if (!el.querySelector('canvas')) el.innerHTML = '';
     if (!this.chart) this.chart = echarts.init(el);
+    // 社区 -> 颜色：按排序后的社区序号分配，图例复用同一份映射，避免“图例五色、画布一色”
+    const communityIds = [...new Set(libraryNodes.map((n) => normalizeCommunity(n.community)))]
+      .sort((a, b) => a - b);
+    const communityColorMap = new Map();
+    communityIds.forEach((cid, idx) => {
+      communityColorMap.set(cid, Graph.COLORS[idx % Graph.COLORS.length]);
+    });
+    this.communityColorMap = communityColorMap;
     const maxPr = Math.max(...libraryNodes.map((n) => n.pagerank || 0), 0.0001);
     const topPr = libraryNodes.slice().sort((a, b) => (b.pagerank || 0) - (a.pagerank || 0))[0];
     const nodes = shown.map((n) => {
@@ -362,7 +376,7 @@ const Graph = {
         itemStyle: ext ? {
           color: '#cbd5e1', borderColor: '#94a3b8', borderWidth: 1, borderType: 'dashed', opacity: 1,
         } : {
-          color: this.COLORS[n.community % this.COLORS.length],
+          color: communityColorMap.get(normalizeCommunity(n.community)) || '#64748b',
           borderColor: isTop ? '#111827' : '#ffffff',
           borderWidth: isTop ? 2.2 : 1,
           opacity: 1,
@@ -457,6 +471,7 @@ const Graph = {
       ['语义边', st.semantic_edges], ['库外引用', st.external_refs],
       ['匹配引用', `${st.matched_refs}/${st.total_refs}`],
       ['社区', st.communities], ['密度', st.density],
+      ['总库', st.total_papers], ['归档', st.archived_papers],
     ].map(([k, v]) => `<div class="stat-cell"><b>${v}</b><span>${k}</span></div>`).join('');
 
     const top = data.nodes.filter((n) => !n.external).slice(0, 6);
@@ -477,10 +492,8 @@ const Graph = {
           <div class="tl-body">${t.papers} 篇：${SA.esc(t.titles.join('；'))}</div></div>`).join('')
       : '<div class="empty-mini">缺少年份信息</div>';
 
-    const comms = [...new Set(data.nodes.filter((n) => !n.external).map((n) => n.community))]
-      .sort((a, b) => a - b);
-    const commHtml = comms.map((c) =>
-      `<span><i style="background:${this.COLORS[c % this.COLORS.length]}"></i>社区 ${c + 1}</span>`).join('');
+    const commHtml = [...(this.communityColorMap || new Map()).entries()].map(([cid, color]) =>
+      `<span><i style="background:${color}"></i>社区 ${cid + 1}</span>`).join('');
     document.getElementById('graphLegend').innerHTML = `
       <span><i style="background:#0f172a"></i>基石论文（PageRank 最高）</span>
       <span><i style="background:#e2e8f0;border:1px dashed #94a3b8"></i>外部引用（未入库，可点击入库）</span>

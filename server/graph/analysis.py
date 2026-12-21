@@ -22,21 +22,45 @@ PALETTE = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#b91c1c", "#0369a1", "#6
 MAX_EXTERNAL = 30
 
 JUNK_TITLE_RE = re.compile(
-    r"^(journal of|proceedings of|ieee transactions|acm transactions|arxiv preprint|preprint\b)",
+    r"^(journal of|proceedings of|ieee transactions|acm transactions|"
+    r"machine learning research|neural information processing|"
+    r"arxiv preprint|preprint\b|vol\.?\s*\d+|pp\.?\s*\d+)",
     re.I,
+)
+
+# 形如 "Machine Learning Research 21 (2020) 1-67" 的页眉/卷期页串
+JOURNAL_VOLUME_RE = re.compile(
+    r"^[A-Za-z .&-]{4,120}?\s+\d{1,4}\s*\(\s*(19|20)\d{2}\s*\)\s*\d+\s*[-–]\s*\d+\s*$"
 )
 
 
 def clean_paper_title(title: str, filename: str = "", fallback_id: str = "") -> str:
-    """清洗误解析的标题：去掉开头期刊/卷期页串，脏标题回退为文件名或 id。"""
+    """清洗误解析的标题：去掉期刊前缀与卷期页码尾巴，脏标题回退为文件名或 id。"""
     t = re.sub(r"\s+", " ", (title or "")).strip()
+
+    # 去掉常见页眉/期刊前缀
     t = re.sub(
-        r"^(?:journal of|proceedings of)[^.;:]{0,120}?(?:\b\d{4}\b)?\s*",
+        r"^(?:journal of|proceedings of|ieee transactions|acm transactions|"
+        r"machine learning research)\s*[^.;:]{0,120}?(?:\b(?:19|20)\d{2}\b)?\s*",
         "",
         t,
         flags=re.I,
     ).strip()
-    if not t or JUNK_TITLE_RE.match(t) or re.fullmatch(r"[\d\s\-–,.()]+", t):
+
+    # 去掉 "21 (2020) 1-67" 这种卷期页码尾巴
+    t = re.sub(
+        r"\s+\d{1,4}\s*\(\s*(?:19|20)\d{2}\s*\)\s*\d+\s*[-–]\s*\d+\s*$",
+        "",
+        t,
+    ).strip()
+
+    if (
+        not t
+        or JUNK_TITLE_RE.match(t)
+        or JOURNAL_VOLUME_RE.match(t)
+        or re.fullmatch(r"[\d\s\-–,.()]+", t)
+        or len(t) < 4
+    ):
         t = (filename or fallback_id or "untitled").rsplit(".", 1)[0]
     return t[:120]
 
@@ -208,6 +232,8 @@ async def analyze(semantic_fallback: bool = True, include_external: bool = True)
         "links": links,
         "stats": {
             "papers": len(library_nodes),
+            "total_papers": len(db.list_papers()),
+            "archived_papers": len([p for p in db.list_papers() if not p.get("is_latest", 1)]),
             "external_nodes": len(external_nodes),
             "citation_edges": len([l for l in links if l["kind"] == "citation"]),
             "semantic_edges": len(semantic_edges),
