@@ -411,7 +411,11 @@ def chart_option(prof: dict, chart_type: str, x: str | None, y: list[str]) -> di
         return {
             "tooltip": {},
             "legend": {"bottom": 0},
-            "radar": {"indicator": [{"name": c, "max": max_vals[c] * 1.1 or 1} for c in cols]},
+            "radar": {
+                "radius": "66%",
+                "center": ["50%", "52%"],
+                "indicator": [{"name": c, "max": max_vals[c] * 1.1 or 1} for c in cols],
+            },
             "series": [{
                 "type": "radar",
                 "data": [{
