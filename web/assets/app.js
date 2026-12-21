@@ -13,11 +13,21 @@ const SA = window.SA = {
 };
 
 /* ---------------- HTTP ---------------- */
+async function errorDetail(resp) {
+  // 响应体只能读一次：先取文本，再尝试按 JSON 取 detail
+  const raw = await resp.text().catch(() => '');
+  try {
+    const data = JSON.parse(raw);
+    return data.detail || data.message || raw.slice(0, 300);
+  } catch (e) {
+    return raw.slice(0, 300);
+  }
+}
+
 async function fetchJSON(url, options = {}) {
   const resp = await fetch(url, options);
   if (!resp.ok) {
-    let detail = '';
-    try { detail = (await resp.json()).detail || ''; } catch (e) { detail = await resp.text(); }
+    const detail = await errorDetail(resp);
     throw new Error(detail || `${resp.status} ${resp.statusText}`);
   }
   return resp.json();
@@ -40,8 +50,7 @@ SA.stream = async function stream(url, body, onEvent, opts = {}) {
     signal: opts.signal,
   });
   if (!resp.ok || !resp.body) {
-    let msg = '';
-    try { msg = (await resp.json()).detail || ''; } catch (e) { msg = await resp.text(); }
+    const msg = await errorDetail(resp);
     throw new Error(msg || `HTTP ${resp.status}`);
   }
   const reader = resp.body.getReader();

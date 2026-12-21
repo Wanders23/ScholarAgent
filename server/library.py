@@ -156,6 +156,15 @@ async def resolve(pid: str, action: str) -> dict:
         return {"ok": True, "message": "已删除该文献"}
 
     if action == "keep_existing":
+        # 同一 arXiv 号必须还有别的 ready 版本，否则归档后这篇论文在库里就彻底没正文了
+        siblings = [p for p in db.list_papers()
+                    if p["id"] != pid and p.get("arxiv_id")
+                    and p.get("arxiv_id") == paper.get("arxiv_id") and p["status"] == "ready"]
+        if paper.get("arxiv_id") and not siblings:
+            db.update_paper(pid, is_latest=1, status="ready",
+                            status_text="库中没有其它可用版本，已保留当前版本")
+            db.bump_library_version()
+            return {"ok": True, "message": "库中没有其它可用版本，已保留当前版本"}
         db.update_paper(pid, is_latest=0, status="archived",
                         status_text="按用户选择保留库中原版本")
         index.remove_paper(pid)

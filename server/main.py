@@ -505,7 +505,10 @@ class IngestReq(BaseModel):
 
 @app.post("/api/arxiv/ingest")
 async def arxiv_ingest(req: IngestReq):
-    res = await arxiv_client.ingest(req.arxiv_id)
+    try:
+        res = await arxiv_client.ingest(req.arxiv_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"arXiv 抓取失败：{type(exc).__name__}: {str(exc)[:180]}") from exc
     return {"paper": res.get("paper"), "entry": res.get("entry"), "duplicate": res.get("duplicate")}
 
 
