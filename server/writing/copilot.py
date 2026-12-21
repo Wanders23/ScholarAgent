@@ -343,14 +343,19 @@ def resolve_chart_axes(prof: dict, chart_type: str, x: str | None,
             y = [c for c in numeric if c != x][:1]
         if not y:
             raise ValueError("饼图需要至少 1 个数值指标列")
-        if (df[y[0]].dropna() < 0).any():
+        if (pd.to_numeric(df[y[0]], errors="coerce").dropna() < 0).any():
             raise ValueError("饼图数值列不能包含负数")
         return x, y
 
     if chart_type == "radar":
         cand = [c for c in numeric if c != x]
+        y = [c for c in y if c in cand]
         if len(y) < 2:
-            y = [c for c in cand if c not in y][: max(0, 2 - len(y))] + y
+            for c in cand:
+                if c not in y:
+                    y.append(c)
+                if len(y) >= 2:
+                    break
         if len(y) < 2:
             raise ValueError("雷达图至少需要 2 个数值指标列")
         return x, y[:6]
@@ -446,7 +451,9 @@ def chart_option(prof: dict, chart_type: str, x: str | None, y: list[str]) -> di
 
 async def caption(prof: dict, chart_type: str, x: str, y: list[str]) -> str:
     df: pd.DataFrame = prof["raw"]
-    y = [c for c in y if c != x]
+    y = [c for c in y if c and c != x]
+    if not y:
+        raise ValueError("没有可用的 Y 轴指标列")
     stats = {}
     for col in y[:5]:
         s = pd.to_numeric(df[col], errors="coerce").dropna()
@@ -457,17 +464,28 @@ async def caption(prof: dict, chart_type: str, x: str, y: list[str]) -> str:
     prompt = (
         "你是学术论文作者。根据统计结果，为该数据图写一条符合学术规范的英文 Figure Caption（30-50 词），"
         "并附一句中文结论。只输出两行：第一行以 Figure 1. 开头，第二行以“结论：”开头。"
-        f"横轴 X={x}（仅作横轴，不是纵轴指标）；纵轴 Y={', '.join(y)}；样本数={len(df)}。"
+        f"图表类型：{chart_type}；横轴 X={x}（仅作横轴，不是纵轴指标）；"
+        f"纵轴 Y={', '.join(y)}；样本数：{len(df)}。"
         "trend 字段的定义是“末值减首值”：正值表示上升，负值表示下降，请据此描述趋势。"
         "不得编造统计量，不得把横轴当成纵轴指标描述。\n"
         f"统计：{json.dumps(stats, ensure_ascii=False)}"
     )
     text = await llm.chat([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=220)
+    text = (text or "").strip()
     # 后校验：模型偶尔会把横轴列当纵轴指标，命中则重写一次
-    if x and any(x in line and "纵轴" in line for line in text.splitlines()):
-        text = await llm.chat([
-            {"role": "user", "content": prompt + "\n注意：上次回答误把横轴列当成了纵轴指标，请只描述 Y 列趋势。"}
-        ], temperature=0.2, max_tokens=220)
+    if x and any((x in line and ("纵轴" in line or "指标" in line)) for line in text.splitlines()):
+        text = await llm.chat([{
+            "role": "user",
+            "content": prompt + "\n注意：上次回答误把横轴列当成纵轴指标，请只描述 Y 列趋势。"
+        }], temperature=0.2, max_tokens=220)
+        text = (text or "").strip()
+    # 非空兜底：避免前端停留在空占位
+    if not text:
+        lines = [f"Figure 1. {chart_type.capitalize()} plot of {x} versus {', '.join(y)} ({len(df)} samples)."]
+        parts = [f"{col} mean={st['mean']}, min={st['min']}, max={st['max']}, trend={st['trend']}"
+                 for col, st in stats.items()]
+        lines.append("结论：" + ("；".join(parts) if parts else "请结合数据核对趋势。"))
+        text = "\n".join(lines)
     return text
 
 
@@ -488,6 +506,51 @@ plt.title("{title}")
 plt.tight_layout()
 plt.savefig("figure1.png", bbox_inches="tight")
 '''
+
+    if chart_type == "radar":
+        return f'''# 自动生成的复现脚本（ScholarAgent）
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+df = pd.read_csv("your_data.csv")
+cols = [{cols}]
+labels = cols
+row = df.iloc[0]
+
+values = [float(pd.to_numeric(row[c], errors="coerce")) for c in cols]
+angles = np.linspace(0, 2 * np.pi, len(cols), endpoint=False).tolist()
+values += values[:1]
+angles += angles[:1]
+
+plt.figure(figsize=(6, 6), dpi=200)
+ax = plt.subplot(111, polar=True)
+ax.plot(angles, values, linewidth=1.8)
+ax.fill(angles, values, alpha=0.15)
+ax.set_xticks(angles[:-1])
+ax.set_xticklabels(labels)
+plt.title("{title}")
+plt.tight_layout()
+plt.savefig("figure1.png", bbox_inches="tight")
+'''
+
+    if chart_type == "scatter":
+        return f'''# 自动生成的复现脚本（ScholarAgent）
+import pandas as pd
+import matplotlib.pyplot as plt
+
+df = pd.read_csv("your_data.csv")
+plt.figure(figsize=(7, 4.2), dpi=200)
+for c in [{cols}]:
+    plt.scatter(df[{x!r}], df[c], s=24, label=c)
+plt.xlabel({x!r})
+plt.ylabel("Value")
+plt.title("{title}")
+plt.legend(frameon=False)
+plt.tight_layout()
+plt.savefig("figure1.png", bbox_inches="tight")
+'''
+
     plot = (
         f"plt.plot(df[{x!r}], df[c], marker='o', label=c)"
         if chart_type in ("line", "area")

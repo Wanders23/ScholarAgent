@@ -474,6 +474,17 @@ const Graph = {
       ['总库', st.total_papers], ['归档', st.archived_papers],
     ].map(([k, v]) => `<div class="stat-cell"><b>${v}</b><span>${k}</span></div>`).join('');
 
+    const note = document.getElementById('graphStatsNote');
+    if (note) {
+      const total = st.total_papers ?? 0;
+      const archived = st.archived_papers ?? 0;
+      note.textContent =
+        `总库 ${total} 篇 = ${st.papers ?? 0} 篇最新就绪 + ${archived} 篇历史归档；`
+        + `${st.total_refs ?? 0} 条参考文献中 ${st.matched_refs ?? 0} 条匹配库内，`
+        + `其余 ${st.external_refs ?? 0} 条按被引聚合为 ${st.external_nodes ?? 0} 个外部节点（上限 30），`
+        + '不是解析丢失。图谱默认只显示 Top 12 外部节点，可点「展开全部外部节点」查看。';
+    }
+
     const top = data.nodes.filter((n) => !n.external).slice(0, 6);
     const max = top.length ? top[0].pagerank || 1 : 1;
     document.getElementById('rankList').innerHTML = top.length ? top.map((n, i) => `
@@ -907,9 +918,9 @@ function renderDotPreview(code) {
       </select>
       <span class="hint">${p.rows} 行 · ${p.columns.length} 列 · 缺失值 ${p.columns.reduce((s, c) => s + c.missing, 0)}</span>`;
     ['vizType', 'vizX', 'vizY'].forEach((id) => {
-      document.getElementById(id).onchange = (ev) => {
-        // X 轴变化时重建 Y 选项，避免出现 epoch -> epoch 的退化选择
-        if (id === 'vizX') this.syncYOptions();
+      document.getElementById(id).onchange = () => {
+        // 图表类型或 X 轴变化时重建 Y 选项（雷达图自动选 2~3 个数值列）
+        if (id === 'vizX' || id === 'vizType') this.syncYOptions();
         this.renderChart();
       };
     });
@@ -922,20 +933,43 @@ function renderDotPreview(code) {
   syncYOptions() {
     const p = this.profile;
     if (!p) return;
+    const type = document.getElementById('vizType').value;
     const x = document.getElementById('vizX').value;
     const sel = document.getElementById('vizY');
-    const keep = new Set([...sel.selectedOptions].map((o) => o.value));
+    const keep = new Set([...sel.selectedOptions].map((o) => o.value).filter((c) => c !== x));
     const numeric = p.numeric_columns.filter((c) => c !== x);
-    const chosen = numeric.length ? numeric : p.columns.map((c) => c.name);
-    sel.innerHTML = chosen.map((c, i) =>
-      `<option ${(keep.has(c) || (i === 0 && !keep.size)) ? 'selected' : ''}>${SA.esc(c)}</option>`).join('');
+    const all = p.columns.map((c) => c.name).filter((c) => c !== x);
+    const chosen = numeric.length ? numeric : all;
+
+    // 按图表类型决定默认选中列：雷达图至少 2 个数值列、饼图单列、其余 2 列
+    let selected;
+    if (type === 'radar') {
+      selected = [...keep].filter((c) => numeric.includes(c));
+      if (selected.length < 2) selected = numeric.slice(0, Math.min(3, numeric.length));
+    } else if (type === 'pie') {
+      selected = (keep.size ? [...keep] : numeric).slice(0, 1);
+    } else {
+      selected = keep.size ? [...keep] : (numeric.length ? numeric.slice(0, 2) : all.slice(0, 1));
+    }
+    const selSet = new Set(selected);
+    sel.innerHTML = chosen.map((c) =>
+      `<option ${selSet.has(c) ? 'selected' : ''}>${SA.esc(c)}</option>`).join('');
   },
 
   async renderChart() {
     if (!this.dataset) return;
     const type = document.getElementById('vizType').value;
     const x = document.getElementById('vizX').value;
-    const y = [...document.getElementById('vizY').selectedOptions].map((o) => o.value);
+    const y = [...document.getElementById('vizY').selectedOptions]
+      .map((o) => o.value).filter((c) => c !== x);
+    const numeric = (this.profile && this.profile.numeric_columns || []).filter((c) => c !== x);
+    if (type === 'radar' && numeric.length < 2) {
+      SA.toast('雷达图至少需要 2 个数值指标列', 'warn');
+      return;
+    }
+    // 切图时先清空旧图注，避免把上一张图的说明留在页面上
+    document.getElementById('captionOut').innerHTML =
+      '<span class="hint">已切换图表，点击「生成图注」获取当前图的说明。</span>';
     try {
       const res = await SA.post('/api/viz/chart',
         { dataset_id: this.dataset, chart_type: type, x, y });
@@ -955,12 +989,19 @@ function renderDotPreview(code) {
   async caption() {
     if (!this.dataset) { SA.toast('请先上传 CSV', 'warn'); return; }
     const out = document.getElementById('captionOut');
-    out.innerHTML = '<span class="hint">正在提炼图注…</span>';
+    const btn = document.getElementById('captionBtn');
+    out.innerHTML = '<span class="hint">图注生成中…</span>';
+    btn.disabled = true;
     try {
       const res = await SA.post('/api/viz/caption',
         { dataset_id: this.dataset, ...(this.lastReq || { chart_type: 'line' }) });
-      out.innerHTML = SA.md(res.caption);
-    } catch (e) { out.textContent = `生成失败：${e.message}`; }
+      out.textContent = (res.caption || '').trim() || '图注为空';
+    } catch (e) {
+      out.textContent = '图注生成失败，请重试';
+      SA.toast(e.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
   },
 
   resize() { if (this.chart) setTimeout(() => this.chart.resize(), 60); },
@@ -989,6 +1030,19 @@ const Compare = {
     }
   },
 
+  setProgress(msg, done = false) {
+    const prog = document.getElementById('compareProgress');
+    if (!prog) return;
+    if (!msg) {
+      prog.classList.add('hidden');
+      prog.innerHTML = '';
+      return;
+    }
+    prog.classList.remove('hidden');
+    prog.dataset.done = done ? '1' : '0';
+    prog.innerHTML = `<div class="hint">${SA.esc(msg)}</div>`;
+  },
+
   async extract(force) {
     if (this.busy) { SA.toast('抽取进行中，请稍候', 'warn'); return; }
     this.busy = true;
@@ -996,24 +1050,33 @@ const Compare = {
     const prog = document.getElementById('compareProgress');
     const btns = ['compareExtract', 'compareRefresh'].map((id) => document.getElementById(id));
     btns.forEach((b) => { b.disabled = true; });
-    prog.classList.remove('hidden');
-    prog.innerHTML = '<div class="hint">准备抽取…</div>';
+    this.setProgress('准备抽取…');
+    const errors = [];
     try {
       await SA.stream('/api/experiments/extract', { force: !!force }, (ev) => {
         if (ev.type === 'status') {
-          prog.innerHTML = `<div class="hint">${SA.esc(ev.message)}</div>`;
+          this.setProgress(ev.message);
         } else if (ev.type === 'paper') {
           this.upsert(ev.row);
           this.render();
         } else if (ev.type === 'error') {
-          prog.insertAdjacentHTML('beforeend', `<div class="hint err">${SA.esc(ev.message)}</div>`);
+          errors.push(ev.message);
           SA.toast(`抽取失败：${ev.message}`, 'error');
         }
       });
-      prog.insertAdjacentHTML('beforeend', '<div class="hint">抽取流程结束</div>');
+      // 结束后收敛状态：先给出结果，再自动隐藏，避免“正在抽取《…》”长期残留
+      if (errors.length) {
+        this.setProgress(`抽取完成，${errors.length} 篇失败`, true);
+        prog.classList.remove('hidden');
+        prog.innerHTML = `<div class="hint">抽取完成，${errors.length} 篇失败</div>`
+          + errors.map((m) => `<div class="hint err">${SA.esc(m)}</div>`).join('');
+      } else {
+        this.setProgress('抽取完成', true);
+        setTimeout(() => { if (prog.dataset.done === '1') this.setProgress(''); }, 1500);
+      }
       await this.load();
     } catch (e) {
-      prog.insertAdjacentHTML('beforeend', `<div class="hint err">抽取失败：${SA.esc(e.message)}</div>`);
+      this.setProgress(`抽取失败：${e.message}`, true);
       SA.toast(`抽取失败：${e.message}`, 'error');
     } finally {
       this.busy = false;
@@ -1072,7 +1135,7 @@ const Compare = {
     const c = (row.cells || {})[key];
     if (!c || !c.value) return '<td class="cmp-cell empty">未提及</td>';
     const quote = c.quote
-      ? `<div class="cmp-quote" title="${SA.esc(c.quote)}">“${SA.esc(c.quote.length > 70 ? c.quote.slice(0, 70) + '…' : c.quote)}”</div>`
+      ? `<div class="cmp-quote" title="${SA.esc(c.quote)}">“${SA.esc(c.quote)}”</div>`
       : '';
     const page = c.page
       ? `<button class="cmp-page" data-pid="${row.paper_id}" data-page="${c.page}">P${c.page}</button>`

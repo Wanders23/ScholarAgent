@@ -456,15 +456,11 @@ async def viz_chart(req: ChartReq):
     prof = _load_dataset(req.dataset_id)
     try:
         x, y = copilot.resolve_chart_axes(prof, req.chart_type, req.x, req.y)
+        option = copilot.chart_option(prof, req.chart_type, x, y)
+        code = copilot.matplotlib_code(req.chart_type, x, y)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    option = copilot.chart_option(prof, req.chart_type, x, y)
-    return {
-        "option": option,
-        "x": x,
-        "y": y,
-        "code": copilot.matplotlib_code(req.chart_type, x, y),
-    }
+    return {"option": option, "x": x, "y": y, "code": code}
 
 
 @app.post("/api/viz/caption")
@@ -472,10 +468,14 @@ async def viz_caption(req: ChartReq):
     prof = _load_dataset(req.dataset_id)
     try:
         x, y = copilot.resolve_chart_axes(prof, req.chart_type, req.x, req.y)
+        text = await copilot.caption(prof, req.chart_type, x, y)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"caption": await copilot.caption(prof, req.chart_type, x, y),
-            "x": x, "y": y}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"图注生成失败：{type(exc).__name__}: {exc}") from exc
+    if not (text or "").strip():
+        raise HTTPException(502, "图注生成结果为空，请重试")
+    return {"caption": text, "x": x, "y": y}
 
 
 # ---------------------------------------------------------------- arXiv

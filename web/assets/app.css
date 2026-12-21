@@ -280,6 +280,7 @@ button.block{width:100%;margin-bottom:10px}
 .stat-cell{background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .stat-cell b{display:block;font-size:18px;font-family:var(--serif);color:var(--ink)}
 .stat-cell span{font-size:11px;color:var(--faint)}
+.graph-stats-note{margin-top:8px;font-size:11.5px;line-height:1.6;color:var(--faint)}
 .rank-list{display:flex;flex-direction:column;gap:7px}
 .rank-row{font-size:12px}
 .rank-row .rr-head{display:flex;justify-content:space-between;gap:8px}
@@ -333,15 +334,19 @@ button.block{width:100%;margin-bottom:10px}
 .compare-progress .err{color:var(--danger)}
 .compare-wrap{margin-top:12px;overflow:auto;border:1px solid var(--line);border-radius:8px;
   max-height:calc(100vh - 250px)}
-.compare-table{border-collapse:separate;border-spacing:0;width:100%;font-size:12.2px}
+.compare-table{border-collapse:separate;border-spacing:0;width:100%;min-width:1200px;
+  table-layout:fixed;font-size:12.2px}
 .compare-table th,.compare-table td{border-bottom:1px solid var(--line);border-right:1px solid var(--line);
-  padding:9px 10px;vertical-align:top;text-align:left;background:var(--surface)}
+  padding:9px 10px;vertical-align:top;text-align:left;background:var(--surface);
+  max-width:320px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;line-height:1.55}
 .compare-table thead th{position:sticky;top:0;z-index:2;background:var(--surface-2);font-weight:600;
   color:var(--ink-2);white-space:nowrap;font-size:12px}
 .compare-table th:last-child,.compare-table td:last-child{border-right:none}
 .compare-table .cmp-paper{position:sticky;left:0;z-index:1;min-width:190px;max-width:240px;
   background:var(--surface);box-shadow:1px 0 0 var(--line)}
 .compare-table thead .cmp-paper{z-index:3;background:var(--surface-2)}
+.cmp-quote{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+.compare-table td:hover .cmp-quote{-webkit-line-clamp:unset;overflow:visible}
 .cmp-title{font-weight:600;line-height:1.4;cursor:pointer}
 .cmp-title:hover{color:var(--accent)}
 .cmp-meta{font-size:11px;color:var(--faint);margin-top:2px}
