@@ -27,6 +27,6 @@ pydantic-settings==2.16.2
 httpx==0.28.1             # arXiv API / PDF 下载
 mmh3==5.3.1               # SimHash 语义指纹（版本去重）
 
-# --- 可选：本地 Tesseract OCR（扫描件）---
-# pytesseract==0.3.13
-# pillow==13.0.0
+# --- 扫描件 OCR（Tesseract 未安装时自动降级为视觉模型）---
+pytesseract==0.3.13
+pillow==13.0.0

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import lru_cache
 
 from ..config import settings
 from .. import llm
@@ -31,20 +32,40 @@ def _tesseract_available() -> bool:
         return False
 
 
+@lru_cache(maxsize=1)
+def _tesseract_ok() -> bool:
+    """探测结果缓存，避免每次健康检查都拉起子进程。"""
+    return _tesseract_available()
+
+
+def engine_name() -> str:
+    """当前真正可用的 OCR 引擎，用于启动日志与 /api/health。"""
+    if not settings.ocr_enabled:
+        return "已关闭"
+    if _tesseract_ok():
+        return "tesseract"
+    if settings.vision_model or settings.llm_provider == "openai":
+        return "vision:%s" % (settings.vision_model or "gpt-4o-mini")
+    return "未配置（仅影响扫描件）"
+
+
+
 async def ocr_page(page, index: int) -> tuple[str, str] | tuple[None, None]:
     """返回 (text, engine)；失败返回 (None, None)。"""
     if not settings.ocr_enabled:
         return None, None
 
     # 1) Tesseract（本地、快、免费）
-    if _tesseract_available():
+    if _tesseract_ok():
         try:
             pix = page.get_pixmap(dpi=220)
             import pytesseract  # type: ignore
             from PIL import Image
             import io
+            if settings.tesseract_cmd:
+                pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
             img = Image.open(io.BytesIO(pix.tobytes("png")))
-            text = await asyncio.to_thread(pytesseract.image_to_string, img, lang="eng")
+            text = await asyncio.to_thread(pytesseract.image_to_string, img, lang=settings.ocr_lang)
             if text.strip():
                 return text, "tesseract"
         except Exception as exc:  # noqa: BLE001

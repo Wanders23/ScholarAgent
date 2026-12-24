@@ -55,8 +55,10 @@ def _preflight() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"[ScholarAgent][警告] Ollama 不可达（{type(exc).__name__}），"
                   "请先启动 ollama serve")
-    if settings.ocr_enabled and not settings.tesseract_cmd:
-        print("[ScholarAgent] OCR 已启用，但未配置 TESSERACT_CMD（仅影响扫描件）")
+    if settings.ocr_enabled:
+        from server.parsing.ocr import engine_name
+
+        print(f"[ScholarAgent] OCR 引擎：{engine_name()}")
 
 
 def main() -> None:

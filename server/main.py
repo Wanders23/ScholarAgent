@@ -29,6 +29,7 @@ from .config import settings
 from .external import arxiv_client
 from .graph import analysis
 from .parsing import dedup, pdf_parser
+from .parsing.ocr import engine_name as ocr_engine_name
 from .rag import answer, hybrid, index
 from .sse import sse_response
 from .writing import copilot
@@ -72,7 +73,9 @@ async def health():
         "index": index.health(),
         "library": library.stats(),
         "ocr": {"enabled": settings.ocr_enabled,
-                "engine": settings.tesseract_cmd or "未配置（仅影响扫描件）"},
+                "engine": ocr_engine_name(),
+                "tesseract_cmd": settings.tesseract_cmd or None,
+                "lang": settings.ocr_lang},
         "paths": {"data": str(settings.data_path),
                   "db": str(settings.data_path / "scholar.db")},
         "config": settings.public_dict(),

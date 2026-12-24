@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ScholarAgent 录屏操作卡</title>
+<style>
+  @page { size: A4 landscape; margin: 7mm 8mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", "SimSun", sans-serif; font-size: 8.8pt;
+         color: #16202b; line-height: 1.4; }
+  h1 { font-size: 15pt; margin: 0 0 1.4mm; letter-spacing: .5px; color: #0f2b46; }
+  .sub { font-size: 8pt; color: #4b5a6a; margin-bottom: 2.4mm; }
+  .sub b { color: #b03a2e; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: .5pt solid #a9b6c4; padding: 1.9mm 2.1mm; vertical-align: top; }
+  th { background: #e6edf5; font-size: 8.3pt; color: #123a5c; text-align: left; }
+  td.t { font-family: Consolas, monospace; font-size: 7.9pt; white-space: nowrap; color: #8a3b12; }
+  td.page { font-size: 8.1pt; color: #1b4a72; }
+  td.ops { font-size: 8.2pt; }
+  td.ops i { font-style: normal; color: #b03a2e; }
+  td.cue { font-size: 7.9pt; color: #33475b; }
+  td.fall { font-size: 7.6pt; color: #5b6a7a; }
+  .two { display: flex; gap: 4mm; margin-top: 3mm; }
+  .box { flex: 1; border: .5pt solid #a9b6c4; border-radius: 1.2mm; padding: 2.4mm 3mm; }
+  .box h2 { font-size: 9pt; margin: 0 0 1.2mm; color: #123a5c; }
+  .box ul { margin: 0; padding-left: 4mm; }
+  .box li { font-size: 8pt; margin: .8mm 0; }
+  .warn { border-color: #d9a7a7; background: #fdf6f5; }
+  .warn h2 { color: #a33a2e; }
+  .k { font-family: Consolas, monospace; background: #eef2f6; padding: 0 .8mm; border-radius: .8mm; color: #1b4a72; }
+</style>
+</head>
+<body>
+
+<h1>ScholarAgent 录屏操作卡 · 6 分 40 秒</h1>
+<div class="sub">
+  1080p / 30fps / 6–8Mbps ｜ 浏览器全屏 100% 缩放 ｜ 麦克风峰值 −12dB ｜
+  语速 230–245 字/分 ｜ 旁白逐字稿见 <span class="k">视频旁白稿.pdf</span> ｜
+  <b>每段先做操作、再开口</b>，等画面出来再讲
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width:7%">时间</th>
+      <th style="width:9%">页面</th>
+      <th style="width:46%">操作顺序（照做，不必背）</th>
+      <th style="width:20%">开口关键词（其余看稿）</th>
+      <th style="width:18%">等待 / 兜底</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td class="t">0:00–0:40</td>
+      <td class="page">阅读页</td>
+      <td class="ops">左侧卡片不动 → 鼠标缓慢扫过「已就绪 / 分块数」徽章 → 停在最大那篇上不点</td>
+      <td class="cue">不是阅读器，是可溯源 Agent；四层解耦；十余篇 arXiv 原文</td>
+      <td class="fall">首页提前打开，避免冷启动空白</td>
+    </tr>
+    <tr>
+      <td class="t">0:40–1:50</td>
+      <td class="page">问答</td>
+      <td class="ops">勾 Agent、范围「全部文献」→ 问 GPU 型号/数量/时长 → 划 <span class="k">[S2][S4]</span> 停 2 秒 →
+        点 <span class="k">[S#]</span> 看高亮框 → 问掩码比例（15%）→ 问「水冷还是风冷」<i>（等拒答徽章 3 秒再切）</i></td>
+      <td class="cue">数字逐字校验；没有黄牌；宁可拒答不编造</td>
+      <td class="fall">回答超 10 秒：点停止重问；模型异常：讲抽取式兜底</td>
+    </tr>
+    <tr>
+      <td class="t">1:50–2:45</td>
+      <td class="page">阅读页<br>长文</td>
+      <td class="ops">打开 23 页长文 → 右侧目录滚一遍 → 看「元数据」2 秒 → 点「对照阅读」左右各滚半屏 →
+        回正文点 <span class="k">[38]</span> → 点右栏条目回跳</td>
+      <td class="cue">三级标题树；双栏重排；bbox 锚点；滚到哪译到哪</td>
+      <td class="fall">用已解析好的长文，<b>不现场上传大文件</b></td>
+    </tr>
+    <tr>
+      <td class="t">2:45–3:55</td>
+      <td class="page">对比 →<br>写作</td>
+      <td class="ops">悬停任一单元格看页码+引文 → 点页码跳阅读器 → 导出 CSV（弹窗一出就关）→
+        写作填主题 → 生成框架 → 生成完整草稿（看 guard）→ 导出 Word/LaTeX 选项</td>
+      <td class="cue">每格带页码；引文须为原文子串；越界 [n] 自动清理</td>
+      <td class="fall">实验已预抽 <span class="k">stale=0</span>，<b>不点「抽取缺失项」</b></td>
+    </tr>
+    <tr>
+      <td class="t">3:55–5:15</td>
+      <td class="page">图谱</td>
+      <td class="ops">等布局稳定 2 秒 → 沿「库内→灰色外部」划一遍 → 指最大两节点停 3 秒 →
+        点「生成综述」跑到出现「依据清单」→ 点「开始挖掘」看三个徽章</td>
+      <td class="cue">边来自参考文献匹配；不是两两相连；Future Work 可验证</td>
+      <td class="fall">没渲染：点「重新计算」；仍异常就按节点数讲解</td>
+    </tr>
+    <tr>
+      <td class="t">5:15–6:10</td>
+      <td class="page">报告页</td>
+      <td class="ops">切提前打开的报告 → 鼠标依次停「三方案表」「拒答准确率」「33 项测试」各 2 秒，不快滚</td>
+      <td class="cue">80 题六类；0.71 对 0.38/0.59；拒答 15/15；本地 0 元</td>
+      <td class="fall">报告提前打开，<b>不现场跑评测</b></td>
+    </tr>
+    <tr>
+      <td class="t">6:10–6:40</td>
+      <td class="page">阅读页</td>
+      <td class="ops">回到首页，右上「就绪」入画 → 说完不立刻停录，<i>留 5 秒尾帧</i></td>
+      <td class="cue">读问比图写闭环；谢谢评委</td>
+      <td class="fall">尾帧留给片尾字幕</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="two">
+  <div class="box">
+    <h2>录制前 3 分钟</h2>
+    <ul>
+      <li><span class="k">python app.py</span> → 右上角「就绪」再开录</li>
+      <li><span class="k">/api/health</span>：llm / embedding / index 三项 ok，<span class="k">ready=14</span></li>
+      <li>预热三条链路：问答一次「8 块 P100」→ 综述一次 → 框架一次，出结果后清屏</li>
+      <li>素材：<span class="k">metrics.csv</span>（epoch,accuracy,loss，10 行）</li>
+      <li>关通知、关输入法候选窗、隐藏书签栏</li>
+    </ul>
+  </div>
+  <div class="box warn">
+    <h2>录制中四条禁忌</h2>
+    <ul>
+      <li>不现场上传大文件、不点「抽取缺失项 / 全部重抽」</li>
+      <li>拒答题画面不要提前切走，让低置信度徽章停住</li>
+      <li>数字说错就停 1 秒整句重说，剪辑切掉前半句，不叠音</li>
+      <li>口误替换：「bbox」→「原文坐标」；「PageRank」→「节点重要性」</li>
+    </ul>
+  </div>
+  <div class="box">
+    <h2>数字口播基线</h2>
+    <ul>
+      <li>GPU：8×NVIDIA P100；base 10 万步 / 12 小时；big 3.5 天</li>
+      <li>BERT 掩码 15%；Transformer d_model 512</li>
+      <li>评测：准确率 0.71｜引用命中 0.93｜拒答 15/15</li>
+      <li>体量：十余篇 / 一千五百多分块 / 三百多条参考文献</li>
+    </ul>
+  </div>
+</div>
+
+</body>
+</html>

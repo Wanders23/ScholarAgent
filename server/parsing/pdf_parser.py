@@ -78,7 +78,8 @@ async def parse_pdf(data: bytes, filename: str) -> ParsedPaper:
             parsed.ocr_engine = engine
             for i, t in texts.items():
                 if 0 <= i < len(parsed.page_texts):
-                    parsed.page_texts[i] = t
+                    # 扫描件每页都可能有 arXiv 竖排水印与版权声明，统一清理
+                    parsed.page_texts[i] = _clean_scan_text(t)
             parsed.full_text = "\n".join(parsed.page_texts)
             parsed.char_count = len(parsed.full_text)
             # OCR 成功后整篇重建：标题树/表格依赖原始 PDF 版面，引用与分块依赖识别文本
@@ -147,6 +148,41 @@ async def _ocr_pass(data: bytes) -> tuple[dict[int, str], str | None]:
         return await ocr.ocr_document(doc)
     finally:
         doc.close()
+
+
+SCAN_BOILERPLATE_RE = re.compile(
+    r"(?i)(reproduce the tables and figures|for use in journalistic|hereby grants|"
+    r"permission to reproduce|proper attribution is provided|all rights reserved|"
+    r"conference on neural information processing|advances in neural information|"
+    r"proceedings of the \d|preprint\. under review)"
+)
+
+# arXiv 每页左侧竖排的编号水印，OCR 常把它拆成零散符号插进正文
+SCAN_SIDEBAR_INLINE_RE = re.compile(
+    r"(?i)(?:arxiv:\s*)?\b\d{4}\.\d{4,5}v\d+\s*\[[^\]]{0,14}\]\s*\d{1,2}\s+[a-z]{3}\s+\d{4}\b"
+)
+SCAN_NOISE_TOKEN_RE = re.compile(r"(?<=\s)[><|~^`]{1,3}(?=\s)")
+
+
+def _clean_scan_text(text: str) -> str:
+    """清理扫描件 OCR 噪声：版权声明、arXiv 竖排水印、零散符号行。"""
+    out: list[str] = []
+    for ln in text.splitlines():
+        raw = ln.strip()
+        if not raw:
+            continue
+        if SCAN_BOILERPLATE_RE.search(raw):
+            continue
+        # 纯符号行 / 只有 1–2 个字符的侧栏残片
+        if len(raw) <= 3 and not re.search(r"[A-Za-z]{2,}", raw):
+            continue
+        raw = SCAN_SIDEBAR_INLINE_RE.sub("", raw)
+        raw = SCAN_NOISE_TOKEN_RE.sub(" ", raw)
+        raw = re.sub(r"\s{2,}", " ", raw).strip()
+        if raw:
+            out.append(raw)
+    return "\n".join(out)
+
 
 
 # ------------------------------------------------------------------ 版面

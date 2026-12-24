@@ -1,26 +1,26 @@
 # ScholarAgent · 意图驱动的全流程科研助手 Agent
 
-> 全国高校 AI 大模型挑战赛参赛作品（省赛作品重构升级版）
+> 第九届传智杯 AI 大模型创新应用挑战赛（智领科研·意图驱动）参赛作品  
 > 面向「智领科研 · 意图驱动」赛题：从文献解析、抗幻觉问答、双语精读、自动追踪、引用图谱到学术写作的完整闭环。
 
 ---
 
 ## 一、赛题评分点对照
 
-| 赛题要求 | 本项目实现 | 代码位置 |
-| --- | --- | --- |
-| 多模态细粒度文档解析 | 元数据 / 标题树 / 章节 / 表格 / 参考文献 / 扫描件检测 / 三级 OCR 降级 | `server/parsing/pdf_parser.py`、`ocr.py` |
-| 语义级去重与版本管理 | SimHash 指纹 + 标题相似 + 摘要向量三重判定；v1/v7 版本差异对照与保留策略 | `server/parsing/dedup.py` |
-| 抗幻觉 RAG 与溯源 | Dense + BM25 双路召回、RRF 融合、可选 LLM 精排、`[S#]` 句级引用、数值校验 | `server/rag/` |
-| 多文推理与演进对比 | 跨文献检索配额、对比表格提示词、图谱驱动的综述生成 | `server/rag/`、`server/graph/analysis.py` |
-| 自主工具调用与闭环 | Function Calling 工具集（检索 / arXiv / 入库 / 图谱 / 翻译）+ 规划器 | `server/agent/` |
-| arXiv 检索 / 追踪 / 推荐 | 官方 Atom API、按语义中心推荐、开源复现性加权、反馈调权 | `server/external/arxiv_client.py` |
-| 真实引用图谱挖掘 | 参考文献解析 → 库内标题匹配 → PageRank / 介数 / 社区 / 时间线 | `server/graph/` |
-| Future Work 去重 | 未来方向抽取 → 语义聚类去重 → 比对后续论文判定是否已解决 | `server/graph/analysis.py` |
-| 学术写作 Copilot | 仅允许库内真实引用的论文框架、Mermaid / Graphviz / TikZ / Matplotlib 脚本 | `server/writing/copilot.py` |
-| CSV 数据可视化 | 自动类型推断 → ECharts 交互图 → 学术图注 → 可复现脚本 | `server/writing/copilot.py` |
-| 前后端解耦 + 流式渲染 | FastAPI（REST + SSE） + 自研 Web 前端，全部生成过程 Token 级流式 | `server/main.py`、`web/` |
-| 工程规范 | 分层模块、类型标注、SQLite 持久化、Docker、`.env`、冒烟测试 | 全仓库 |
+| 赛题要求               | 本项目实现                                                    | 代码位置                                     |
+| ------------------ | -------------------------------------------------------- | ---------------------------------------- |
+| 多模态细粒度文档解析         | 元数据 / 标题树 / 章节 / 表格 / 参考文献 / 扫描件检测 / 三级 OCR 降级           | `server/parsing/pdf_parser.py`、`ocr.py`  |
+| 语义级去重与版本管理         | SimHash 指纹 + 标题相似 + 摘要向量三重判定；v1/v7 版本差异对照与保留策略           | `server/parsing/dedup.py`                |
+| 抗幻觉 RAG 与溯源        | Dense + BM25 双路召回、RRF 融合、可选 LLM 精排、`[S#]` 句级引用、数值校验      | `server/rag/`                            |
+| 多文推理与演进对比          | 跨文献检索配额、对比表格提示词、图谱驱动的综述生成                                | `server/rag/`、`server/graph/analysis.py` |
+| 自主工具调用与闭环          | Function Calling 工具集（检索 / arXiv / 入库 / 图谱 / 翻译）+ 规划器     | `server/agent/`                          |
+| arXiv 检索 / 追踪 / 推荐 | 官方 Atom API、按语义中心推荐、开源复现性加权、反馈调权                         | `server/external/arxiv_client.py`        |
+| 真实引用图谱挖掘           | 参考文献解析 → 库内标题匹配 → PageRank / 介数 / 社区 / 时间线               | `server/graph/`                          |
+| Future Work 去重     | 未来方向抽取 → 语义聚类去重 → 比对后续论文判定是否已解决                          | `server/graph/analysis.py`               |
+| 学术写作 Copilot       | 仅允许库内真实引用的论文框架、Mermaid / Graphviz / TikZ / Matplotlib 脚本 | `server/writing/copilot.py`              |
+| CSV 数据可视化          | 自动类型推断 → ECharts 交互图 → 学术图注 → 可复现脚本                      | `server/writing/copilot.py`              |
+| 前后端解耦 + 流式渲染       | FastAPI（REST + SSE） + 自研 Web 前端，全部生成过程 Token 级流式         | `server/main.py`、`web/`                  |
+| 工程规范               | 分层模块、类型标注、SQLite 持久化、Docker、`.env`、冒烟测试                  | 全仓库                                      |
 
 ---
 
@@ -68,6 +68,7 @@ flowchart LR
       ├─ Dense(Chroma, cosine) ─┐
       └─ Sparse(BM25, 中英分词) ─┴─ RRF 融合 ─ 单篇配额 ─ [可选 LLM 精排] ─ Top-K
 ```
+
 - 回答只允许使用 `[S#]` 片段，越界引用会被标记；
 - 数字校验：回答中未在原文出现的数值会触发告警，避免“看起来很合理”的虚构指标；
 - 置信度由检索相似度、引用覆盖率与融合分共同给出；
@@ -105,26 +106,28 @@ flowchart LR
 
 ### 1. 环境
 
-- Python 3.11+（推荐 3.12 / 3.13）
+- **Python 3.11+，实测 3.13.15**（3.12 亦可；Windows / macOS / Linux 通用）
 - 本地模型：Ollama，至少准备对话模型与向量模型
+- 扫描件 OCR：`pip install -r requirements.txt` 已含 pytesseract；系统需装 Tesseract（Docker 镜像已内置 eng + chi_sim 语言包），未装时自动降级为视觉模型
 
 ```bash
 ollama pull qwen2.5:7b
 ollama pull nomic-embed-text
-# 可选：扫描件视觉 OCR
+# 可选：未装 Tesseract 时的视觉 OCR 兜底
 ollama pull qwen2.5vl:7b
 ```
 
 ### 2. 安装与启动
 
 ```bash
-cd chuizhi-cup
+cd Agent
 python -m venv .venv
 # Windows
 .venv\Scripts\activate
 # macOS / Linux
 source .venv/bin/activate
 
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 copy .env.example .env        # Windows
 # cp .env.example .env        # macOS / Linux
@@ -132,7 +135,7 @@ copy .env.example .env        # Windows
 python app.py                 # http://localhost:8000
 ```
 
-> 若 8000 端口已被其他程序占用，启动时会自动切换到 8010 并打印实际地址；也可显式设置 `PORT`。
+> 若 8000 端口已被其他程序占用，启动时会自动切换到 8010 并打印实际地址；也可显式设置 `PORT`。  
 > 生产部署建议：`uvicorn server.main:app --host 0.0.0.0 --port 8000`。
 
 ### 3. 切换到云端模型（公网演示推荐）
@@ -150,8 +153,8 @@ EMBED_PROVIDER=ollama
 EMBED_MODEL=nomic-embed-text
 ```
 
-DeepSeek / 通义 / vLLM / OneAPI 等任何 OpenAI 兼容服务均可，重启即生效。
-密钥变量名优先读 `DEEPSEEK_API_KEY`，其次 `OPENAI_API_KEY`（避免系统里其他工具残留的 `OPENAI_API_KEY` 覆盖本项目配置）。
+DeepSeek / 通义 / vLLM / OneAPI 等任何 OpenAI 兼容服务均可，重启即生效。  
+密钥变量名优先读 `DEEPSEEK_API_KEY`，其次 `OPENAI_API_KEY`（避免系统里其他工具残留的 `OPENAI_API_KEY` 覆盖本项目配置）。  
 注意：切换向量模型会使用新的 Chroma 集合，需对已有文献「重建索引」。
 
 ---
@@ -171,27 +174,46 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 
 `docker-compose.yml` 会把 `OLLAMA_BASE_URL` 指向容器内的 `ollama` 服务；若 `.env` 中显式写了该变量，会覆盖 compose 的设置，请按需删除。
 
+### 公网服务器部署（在线演示）
+
+面向评委的公网演示使用 `docker-compose.prod.yml`：对话走云端 API，Ollama 只在容器网络内提供 Embedding，不对外暴露端口；`data/` 挂载宿主机，镜像重建不丢文献库与向量索引。
+
+```bash
+# 1. 安装 Docker（Ubuntu 22.04 / 2 核 4G 起；已安装可跳过）
+curl -fsSL https://get.docker.com | sh
+
+# 2. 上传代码，并连同 data/ 一起上传（内含已建好的文献库与向量索引，无需重建）
+
+# 3. 配置密钥：LLM_PROVIDER=openai、EMBED_PROVIDER=ollama，填入 DEEPSEEK_API_KEY
+cp .env.example .env && vi .env
+
+# 4. 一键部署：构建 → 拉取向量模型 → 健康检查 → 回显访问地址
+bash deploy/deploy.sh
+```
+
+部署完成后访问 `http://<公网IP>:8000`。云厂商安全组需放行 TCP 8000；域名未备案时不能用 80/443，直接用「IP + 端口」访问即可。
+
 ---
 
 ## 六、配置项（`.env`）
 
-| 变量 | 说明 | 默认 |
-| --- | --- | --- |
-| `LLM_PROVIDER` | 对话后端：`ollama` / `openai`（任意 OpenAI 兼容接口） | `ollama` |
-| `EMBED_PROVIDER` | 向量后端：可与对话后端不同（DeepSeek 无向量接口，建议 `ollama`） | `ollama` |
-| `LLM_MODEL` | 本地对话模型 | `qwen2.5:7b` |
-| `EMBED_MODEL` | 本地向量模型 | `nomic-embed-text` |
-| `OPENAI_BASE_URL` | 云端兼容接口地址 | `https://api.deepseek.com/v1` |
-| `OPENAI_MODEL` | 云端对话模型 | `deepseek-chat` |
-| `DEEPSEEK_API_KEY` | DeepSeek 密钥（优先于 `OPENAI_API_KEY`） | 空 |
-| `OPENAI_API_KEY` | 其他 OpenAI 兼容服务的通用密钥 | 空 |
-| `OPENAI_EMBED_MODEL` | 仅 `EMBED_PROVIDER=openai` 时使用 | `text-embedding-3-small` |
-| `TOP_K` | 检索片段数 | `6` |
-| `RERANK` | `off` / `llm` 精排 | `off` |
-| `MAX_AGENT_STEPS` | Agent 最大工具轮数 | `4` |
-| `OCR_ENABLED` | 扫描件 OCR 开关 | `true` |
-| `VISION_MODEL` | 视觉 OCR 模型 | 空 |
-| `ARXIV_API_URL` | arXiv API | 官方地址 |
+| 变量                   | 说明                                        | 默认                            |
+| -------------------- | ----------------------------------------- | ----------------------------- |
+| `LLM_PROVIDER`       | 对话后端：`ollama` / `openai`（任意 OpenAI 兼容接口）  | `ollama`                      |
+| `EMBED_PROVIDER`     | 向量后端：可与对话后端不同（DeepSeek 无向量接口，建议 `ollama`） | `ollama`                      |
+| `LLM_MODEL`          | 本地对话模型                                    | `qwen2.5:7b`                  |
+| `EMBED_MODEL`        | 本地向量模型                                    | `nomic-embed-text`            |
+| `OPENAI_BASE_URL`    | 云端兼容接口地址                                  | `https://api.deepseek.com/v1` |
+| `OPENAI_MODEL`       | 云端对话模型                                    | `deepseek-chat`               |
+| `DEEPSEEK_API_KEY`   | DeepSeek 密钥（优先于 `OPENAI_API_KEY`）         | 空                             |
+| `OPENAI_API_KEY`     | 其他 OpenAI 兼容服务的通用密钥                       | 空                             |
+| `OPENAI_EMBED_MODEL` | 仅 `EMBED_PROVIDER=openai` 时使用             | `text-embedding-3-small`      |
+| `TOP_K`              | 检索片段数                                     | `6`                           |
+| `RERANK`             | `off` / `llm` 精排                          | `off`                         |
+| `MAX_AGENT_STEPS`    | Agent 最大工具轮数                              | `4`                           |
+| `OCR_ENABLED`        | 扫描件 OCR 开关                                | `true`                        |
+| `VISION_MODEL`       | 视觉 OCR 模型                                 | 空                             |
+| `ARXIV_API_URL`      | arXiv API                                 | 官方地址                          |
 
 完整模板见 [.env.example](.env.example)。任何密钥都不写入代码或仓库。
 
@@ -199,45 +221,45 @@ docker exec -it scholar-ollama ollama pull nomic-embed-text
 
 ## 七、接口一览
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/health` | 模型 / 索引 / 文献库健康状态 |
-| GET | `/api/config` | 前端可读的非敏感配置 |
-| GET | `/api/papers` | 文献列表与库统计 |
-| POST | `/api/library/upload` | 批量上传 PDF，后台解析入库 |
-| GET | `/api/papers/{id}` | 详情（目录 / 章节 / 表格 / 引用 / 去重结论） |
-| GET | `/api/papers/{id}/refs` | 参考文献条目 |
-| DELETE | `/api/papers/{id}` | 删除文献并清理索引 |
-| POST | `/api/papers/{id}/reindex` | 重建索引 |
-| POST | `/api/papers/{id}/resolve` | 确认版本冲突处理策略 |
-| GET | `/api/papers/{id}/file` | 原始 PDF（供 PDF.js） |
-| GET | `/api/papers/{id}/pages/{n}.png` | 页面渲染 |
-| GET | `/api/papers/{id}/page-text` | 单页文本层 |
-| GET | `/api/papers/{id}/diff/{other}` | 版本差异 |
-| POST | `/api/papers/{id}/diff/{other}/summary` | AI 解读版本修订（SSE） |
-| POST | `/api/rag/search` | 仅检索，不生成答案 |
-| POST | `/api/rag/answer` | 抗幻觉问答（SSE） |
-| POST | `/api/agent/stream` | Agent 规划与工具调用（SSE） |
-| POST | `/api/translate/stream` | 划词 / 段落翻译（SSE） |
-| POST | `/api/translate/page` | 整页翻译（带缓存） |
-| POST | `/api/translate/aligned` | 段落级双语对照（SSE，逐段对齐） |
-| GET | `/api/experiments/compare` | 跨论文实验设置对比表（单元格含页码与原文证据） |
-| POST | `/api/experiments/extract` | 定向取证抽取实验设置（SSE，可强制重抽） |
-| GET | `/api/graph` | 引用图谱指标 |
-| POST | `/api/graph/survey` | 领域综述（SSE） |
-| POST | `/api/graph/future` | Future Work 去重挖掘（SSE） |
-| POST | `/api/writing/outline` | 论文框架（SSE） |
-| POST | `/api/writing/draft` | 完整草稿（SSE，仅本地引用 + 逐条校验） |
-| POST | `/api/writing/export` | 导出 Word / Markdown / LaTeX |
-| POST | `/api/writing/diagram` | Mermaid / DOT / TikZ / Matplotlib |
-| POST | `/api/viz/upload` | CSV 解析 |
-| POST | `/api/viz/chart` | 生成 ECharts 配置与复现脚本 |
-| POST | `/api/viz/caption` | 学术图注 |
-| POST | `/api/arxiv/search` | arXiv 检索 |
-| GET | `/api/arxiv/latest` | 分类最新论文 |
-| GET | `/api/arxiv/recommend` | 个性化推荐 |
-| POST | `/api/arxiv/ingest` | 下载并入库 |
-| POST | `/api/feedback` | 推荐反馈调权 |
+| 方法     | 路径                                      | 说明                                |
+| ------ | --------------------------------------- | --------------------------------- |
+| GET    | `/api/health`                           | 模型 / 索引 / 文献库健康状态                 |
+| GET    | `/api/config`                           | 前端可读的非敏感配置                        |
+| GET    | `/api/papers`                           | 文献列表与库统计                          |
+| POST   | `/api/library/upload`                   | 批量上传 PDF，后台解析入库                   |
+| GET    | `/api/papers/{id}`                      | 详情（目录 / 章节 / 表格 / 引用 / 去重结论）      |
+| GET    | `/api/papers/{id}/refs`                 | 参考文献条目                            |
+| DELETE | `/api/papers/{id}`                      | 删除文献并清理索引                         |
+| POST   | `/api/papers/{id}/reindex`              | 重建索引                              |
+| POST   | `/api/papers/{id}/resolve`              | 确认版本冲突处理策略                        |
+| GET    | `/api/papers/{id}/file`                 | 原始 PDF（供 PDF.js）                  |
+| GET    | `/api/papers/{id}/pages/{n}.png`        | 页面渲染                              |
+| GET    | `/api/papers/{id}/page-text`            | 单页文本层                             |
+| GET    | `/api/papers/{id}/diff/{other}`         | 版本差异                              |
+| POST   | `/api/papers/{id}/diff/{other}/summary` | AI 解读版本修订（SSE）                    |
+| POST   | `/api/rag/search`                       | 仅检索，不生成答案                         |
+| POST   | `/api/rag/answer`                       | 抗幻觉问答（SSE）                        |
+| POST   | `/api/agent/stream`                     | Agent 规划与工具调用（SSE）                |
+| POST   | `/api/translate/stream`                 | 划词 / 段落翻译（SSE）                    |
+| POST   | `/api/translate/page`                   | 整页翻译（带缓存）                         |
+| POST   | `/api/translate/aligned`                | 段落级双语对照（SSE，逐段对齐）                 |
+| GET    | `/api/experiments/compare`              | 跨论文实验设置对比表（单元格含页码与原文证据）           |
+| POST   | `/api/experiments/extract`              | 定向取证抽取实验设置（SSE，可强制重抽）             |
+| GET    | `/api/graph`                            | 引用图谱指标                            |
+| POST   | `/api/graph/survey`                     | 领域综述（SSE）                         |
+| POST   | `/api/graph/future`                     | Future Work 去重挖掘（SSE）             |
+| POST   | `/api/writing/outline`                  | 论文框架（SSE）                         |
+| POST   | `/api/writing/draft`                    | 完整草稿（SSE，仅本地引用 + 逐条校验）            |
+| POST   | `/api/writing/export`                   | 导出 Word / Markdown / LaTeX        |
+| POST   | `/api/writing/diagram`                  | Mermaid / DOT / TikZ / Matplotlib |
+| POST   | `/api/viz/upload`                       | CSV 解析                            |
+| POST   | `/api/viz/chart`                        | 生成 ECharts 配置与复现脚本                |
+| POST   | `/api/viz/caption`                      | 学术图注                              |
+| POST   | `/api/arxiv/search`                     | arXiv 检索                          |
+| GET    | `/api/arxiv/latest`                     | 分类最新论文                            |
+| GET    | `/api/arxiv/recommend`                  | 个性化推荐                             |
+| POST   | `/api/arxiv/ingest`                     | 下载并入库                             |
+| POST   | `/api/feedback`                         | 推荐反馈调权                            |
 
 ---
 
@@ -261,11 +283,11 @@ python eval/run_eval.py --mode ours --ablation --ablation-limit 40
 
 当前结果（80 题，同一模型 deepseek-chat）：
 
-| 方案 | 准确率 | 引用命中率 | 幻觉率 | 拒答准确率 | Recall@5 | MRR |
-| --- | --- | --- | --- | --- | --- | --- |
-| 纯 LLM 无检索 | 0.588 | - | 无法核验 | 0.812 | 0.000 | 0.000 |
-| 单路向量 RAG | 0.375 | 0.732 | 0.062 | 0.438 | 0.800 | 0.686 |
-| 本系统 | **0.713** | **0.928** | 0.100 | **0.850** | **0.812** | **0.812** |
+| 方案        | 准确率       | 引用命中率     | 幻觉率   | 拒答准确率     | Recall@5  | MRR       |
+| --------- | --------- | --------- | ----- | --------- | --------- | --------- |
+| 纯 LLM 无检索 | 0.588     | -         | 无法核验  | 0.812     | 0.000     | 0.000     |
+| 单路向量 RAG  | 0.375     | 0.732     | 0.062 | 0.438     | 0.800     | 0.686     |
+| 本系统       | **0.713** | **0.928** | 0.100 | **0.850** | **0.812** | **0.812** |
 
 说明：本系统准确率是单路向量的 1.9 倍，引用命中率从 0.732 升到 0.928，无依据题 15/15 全部拒答（整体拒答准确率 0.850，单路向量仅 0.438）。幻觉率 0.100 高于单路向量，主要来自「版本差异」题：答案里的页数取自库内版本元数据而非正文片段，剔除这 5 题后为 0.047。短板是跨文档对比（0.333）：证据两篇都召回（引用命中 1.000），但生成端常只据一篇下结论。指标为启发式自动评估，结论需结合人工抽检。
 
@@ -282,7 +304,7 @@ python eval/run_eval.py --mode ours --ablation --ablation-limit 40
 ## 九、目录结构
 
 ```
-chuizhi-cup/
+Agent/
 ├── app.py                     # 启动入口
 ├── server/
 │   ├── main.py                # FastAPI 路由（REST + SSE）
@@ -298,7 +320,7 @@ chuizhi-cup/
 │   ├── writing/               # 框架 / 图表脚本 / CSV 可视化
 │   └── external/              # arXiv 检索、下载、推荐
 ├── web/                       # 自研前端（HTML/CSS/JS + 本地 vendor）
-├── tests/test_pipeline.py     # 离线冒烟测试（30 项）
+├── tests/test_pipeline.py     # 离线冒烟测试（33 项）
 ├── eval/                      # 80 题评测集、三方案对比与消融实验
 │   ├── build_dataset.py       # 人工对照原文出题 + 关键词自检
 │   ├── run_eval.py            # 指标计算与报告生成
@@ -311,20 +333,21 @@ chuizhi-cup/
 
 ---
 
+
 ## 十、从省赛版本到国赛版本
 
-| 维度 | 省赛版本（v1） | 国赛版本（v2） |
-| --- | --- | --- |
-| 形态 | 单文件 267 行 Streamlit | FastAPI + 自研 Web，前后端解耦 |
-| Agent | 单次 LLM 调用 | 规划器 + 6 个 Function Calling 工具 + 思考链可视化 |
-| 检索 | 仅 Chroma Top-K | Dense + BM25 + RRF + 可选精排 + 单篇配额 |
-| 图谱 | 全连接后算 PageRank（伪引用） | 解析真实 References 并匹配库内论文 |
-| 去重 | 无 | SimHash + 向量 + 版本差异 |
-| 解析 | 仅纯文本 | 标题树 / 表格 / 参考文献 / 扫描件 / OCR 降级 |
-| 翻译 | 无联动 | 整页 + 划词 + 段落级同频对照 + 引用双向跳转 |
-| 写作 | 无 | 零编造引用框架 + 四种架构图脚本 |
-| 数据 | 无 | CSV → 交互图 → 图注 → 复现脚本 |
-| 工程 | 无 Docker / 无测试 / 无模块 | Docker、`.env`、SSE 协议、33 项冒烟测试、80 题量化评测与消融 |
+| 维度    | 省赛版本（v1）             | 国赛版本（v2）                                  |
+| ----- | -------------------- | ----------------------------------------- |
+| 形态    | 单文件 267 行 Streamlit  | FastAPI + 自研 Web，前后端解耦                    |
+| Agent | 单次 LLM 调用            | 规划器 + 6 个 Function Calling 工具 + 思考链可视化    |
+| 检索    | 仅 Chroma Top-K       | Dense + BM25 + RRF + 可选精排 + 单篇配额          |
+| 图谱    | 全连接后算 PageRank（伪引用）  | 解析真实 References 并匹配库内论文                   |
+| 去重    | 无                    | SimHash + 向量 + 版本差异                       |
+| 解析    | 仅纯文本                 | 标题树 / 表格 / 参考文献 / 扫描件 / OCR 降级            |
+| 翻译    | 无联动                  | 整页 + 划词 + 段落级同频对照 + 引用双向跳转                |
+| 写作    | 无                    | 零编造引用框架 + 四种架构图脚本                         |
+| 数据    | 无                    | CSV → 交互图 → 图注 → 复现脚本                     |
+| 工程    | 无 Docker / 无测试 / 无模块 | Docker、`.env`、SSE 协议、33 项冒烟测试、80 题量化评测与消融 |
 
 ---
 
@@ -342,11 +365,32 @@ chuizhi-cup/
 
 ## 十二、演示与提交材料
 
-| 材料 | 说明 |
-| --- | --- |
-| [演示脚本.txt](演示脚本.txt) | 7–8 分钟演示流程、操作步骤、讲解词与常见追问 |
-| [作品说明书.md](作品说明书.md) | 选题背景、总体架构、六大模块实现、创新点、评测记录、工程规范 |
-| [.env.example](.env.example) | 全部可配置项模板，密钥只从环境变量注入 |
-| `Dockerfile` / `docker-compose.yml` | 单容器与「应用 + Ollama」双服务编排 |
+按大赛官网「作品提交要求」逐项对照：
+
+| 官网要求                        | 本作品对应材料                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 技术文档（PDF，≤30 页）             | [技术文档.pdf](技术文档.pdf)：项目概述 / 需求分析 / 系统架构设计 / AI 技术方案 / 核心功能实现 / 创新点说明 / 测试与部署 / 总结与展望（源文件 `作品说明书.md`） |
+| README（项目介绍、技术架构、安装运行、团队信息） | 本文件，团队信息见第十三节                                                                                        |
+| 环境配置（环境变量模板 + 依赖清单）         | [.env.example](.env.example)、[requirements.txt](requirements.txt)                                    |
+| 代码规范与完整工程                   | `server/`、`web/`、`app.py`，分层模块 + 类型标注 + 注释                                                           |
+| 可复现部署（Docker）               | `Dockerfile` / `docker-compose.yml`，见第五节                                                             |
+| 演示视频（MP4，5–8 分钟，≥1080p）     | [演示脚本.txt](演示脚本.txt)：7 段分镜、讲解词、兜底方案                                                                  |
+| 在线演示地址                      | 本地 `python app.py` 即可复现；公网地址需自行部署后填入提交表单                                                             |
+| 测试与评测证据                     | `python tests/test_pipeline.py`（33/33）、`eval/report.md`（80 题三方案 + 6 组消融）                             |
 
 演示前建议清空 `data/` 中除 `.gitkeep` 外的运行数据，保证从文献库为空的初始状态开始演示。
+
+---
+
+## 十三、团队信息
+
+| 项目   | 内容                                                |
+| ---- | ------------------------------------------------- |
+| 参赛事项 | 第九届传智杯 AI 大模型创新应用挑战赛（智领科研·意图驱动）             |
+| 参赛形式 | 个人赛                                               |
+| 参赛者  | 王晨伊                                               |
+| 作品形态 | 本地可运行的 Web 应用（FastAPI + 自研前端），支持 Ollama 离线与云端模型切换 |
+
+
+
+>

@@ -87,12 +87,25 @@ def _brief(p: dict) -> dict:
     return {k: p.get(k) for k in keep}
 
 
+def _primary_candidate(parsed: ParsedPaper, candidates: list[dict]) -> dict:
+    """同源候选里挑「该被覆盖的那一个」：优先在架最新版，而不是历史归档版本。"""
+    if parsed.arxiv_id:
+        group = [c for c in candidates if c.get("arxiv_id") == parsed.arxiv_id]
+        if group:
+            group.sort(key=lambda c: (c.get("is_latest") == 1,
+                                      c.get("status") == "ready",
+                                      int(c.get("arxiv_version") or 1),
+                                      c["similarity"]), reverse=True)
+            return group[0]
+    return candidates[0]
+
+
 def _verdict(parsed: ParsedPaper, candidates: list[dict]) -> dict:
     if not candidates:
         return {"action": "add", "level": "ok",
                 "message": "未发现重复文献，可直接入库。"}
 
-    top = candidates[0]
+    top = _primary_candidate(parsed, candidates)
     if top["relation"] == "exact":
         return {"action": "skip", "level": "error", "target": top["id"],
                 "message": f"该文件与库中《{top['title']}》完全相同（哈希一致），已跳过重复入库。"}
