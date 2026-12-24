@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.py[cod]
+logs
+*.log
+.env
+.env.local
+eval/results_*.json
+tests
+dist

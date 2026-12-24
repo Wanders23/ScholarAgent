@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -45,6 +46,14 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_model: str = "deepseek-chat"
     openai_embed_model: str = "text-embedding-3-small"
+    # 向量服务可独立于对话服务商：例如对话用 DeepSeek（无向量接口）、
+    # 向量用硅基流动 bge-m3。留空则回落到 OPENAI_BASE_URL + DEEPSEEK_API_KEY。
+    embed_custom_base: str = Field(
+        default="", validation_alias=AliasChoices("EMBED_BASE_URL", "embed_custom_base")
+    )
+    embed_custom_key: str = Field(
+        default="", validation_alias=AliasChoices("EMBED_API_KEY", "embed_custom_key")
+    )
 
     # ---------- RAG ----------
     top_k: int = 6
@@ -56,12 +65,20 @@ class Settings(BaseSettings):
     # ---------- OCR ----------
     ocr_enabled: bool = True
     tesseract_cmd: str = ""
+    ocr_lang: str = "eng"
     vision_model: str = ""
 
     # ---------- 外部数据源 ----------
     arxiv_api_url: str = "https://export.arxiv.org/api/query"
     arxiv_pdf_url: str = "https://arxiv.org/pdf"
     http_proxy: str = ""
+
+    @model_validator(mode="after")
+    def _fallback_without_key(self) -> "Settings":
+        """选了 openai 但没填密钥时回落到本地 ollama，避免评委一启动就 500。"""
+        if self.llm_provider == "openai" and not (self.deepseek_api_key or self.openai_api_key):
+            self.llm_provider = "ollama"
+        return self
 
     # ---------- 派生路径 ----------
     @property
@@ -117,11 +134,13 @@ class Settings(BaseSettings):
     def embed_base_url(self) -> str:
         if self.embed_provider == "ollama":
             return self.ollama_base_url.rstrip("/") + "/v1"
-        return self.openai_base_url.rstrip("/")
+        return (self.embed_custom_base or self.openai_base_url).rstrip("/")
 
     @property
     def embed_api_key(self) -> str:
-        return "ollama" if self.embed_provider == "ollama" else self.cloud_api_key
+        if self.embed_provider == "ollama":
+            return "ollama"
+        return self.embed_custom_key or self.cloud_api_key
 
     @property
     def embed_name(self) -> str:

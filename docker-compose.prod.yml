@@ -1,0 +1,56 @@
+# 公网演示用编排：应用 + Ollama（仅提供 Embedding，对话走云端 API）
+# 启动：docker compose -f docker-compose.prod.yml up -d --build
+# 说明：与开发版 docker-compose.yml 的区别
+#   1. Ollama 不对外发布端口，只在容器网络内被 app 访问；
+#   2. app 带健康检查与日志轮转，异常自动重启；
+#   3. 数据目录挂载宿主机 ./data，镜像重建不丢文献库与向量索引。
+name: scholar-agent
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: scholar-agent:prod
+    container_name: scholar-agent
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: scholar-ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ollama_models:

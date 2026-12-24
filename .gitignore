@@ -11,8 +11,20 @@ venv/
 env/
 
 # --- 运行时数据（上传文献 / 向量库 / 数据库 / 生成物 / 页面缓存）---
+# 云端演示需要开箱即有文献库，因此上传文献、向量索引与数据库随仓库提交；
+# 缓存、生成物与测试用 PDF 仍不入库。
 data/*
 !data/.gitkeep
+!data/uploads/
+!data/chroma/
+!data/scholar.db
+data/cache/
+data/generated/
+data/testpdfs/
+
+# --- 日志 ---
+logs/
+*.log
 
 # --- 评测跑批产物（报告入库，逐题明细不入库）---
 eval/results_*.json
@@ -24,10 +36,10 @@ eval/results_*.json
 # --- 前端依赖 / 构建产物 ---
 node_modules/
 web/vendor/*.map
+dist/
 
 # --- 系统与编辑器 ---
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
-*.log
