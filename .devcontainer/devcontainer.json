@@ -1,0 +1,24 @@
+{
+  "name": "ScholarAgent",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "pip install -r requirements.txt",
+  "postStartCommand": "nohup python app.py > /tmp/scholar.log 2>&1 &",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "ScholarAgent",
+      "onAutoForward": "notify",
+      "visibility": "public"
+    }
+  },
+  "containerEnv": {
+    "LLM_PROVIDER": "openai",
+    "OPENAI_BASE_URL": "https://api.deepseek.com/v1",
+    "OPENAI_MODEL": "deepseek-chat",
+    "EMBED_PROVIDER": "openai",
+    "EMBED_BASE_URL": "https://api.siliconflow.cn/v1",
+    "OPENAI_EMBED_MODEL": "BAAI/bge-m3",
+    "OCR_ENABLED": "true",
+    "PORT": "8000"
+  }
+}
