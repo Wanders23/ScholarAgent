@@ -374,7 +374,7 @@ Agent/
 | 环境配置（环境变量模板 + 依赖清单）         | [.env.example](.env.example)、[requirements.txt](requirements.txt)                                    |
 | 代码规范与完整工程                   | `server/`、`web/`、`app.py`，分层模块 + 类型标注 + 注释                                                           |
 | 可复现部署（Docker）               | `Dockerfile` / `docker-compose.yml`，见第五节                                                             |
-| 演示视频（MP4，5–8 分钟，≥1080p）     | [演示脚本.txt](演示脚本.txt)：7 段分镜、讲解词、兜底方案                                                                  |
+| 演示视频（MP4，5–8 分钟，≥1080p）     | [视频演示脚本.md](视频演示脚本.md)：8 段分镜（含数据模块）、逐字讲解词、字幕与兜底方案                          |
 | 在线演示地址                      | https://laughing-spoon-96g6jp67jg7j397jv-8000.app.github.dev （GitHub Codespaces 公网地址，首次打开会出现 GitHub 的「继续」确认页，点一次即进入；也可本地 `python app.py` 复现） |
 | 测试与评测证据                     | `python tests/test_pipeline.py`（33/33）、`eval/report.md`（80 题三方案 + 6 组消融）                             |
 
