@@ -278,10 +278,19 @@ def strip_invalid_citations(text: str, n: int) -> tuple[str, int]:
 REFUSAL_RE = re.compile(
     r"(?i)无法|不能确定|没有找到|未提及|未给出|证据不足|insufficient|cannot determine|not enough evidence")
 
+# 开头即明确拒答：模型常在拒答后补充“缺什么信息”并带上 [S#] 说明这些片段不包含答案，
+# 这种情况仍应判为整段拒答，否则置信度不会被压到上限。
+REFUSAL_HEAD_RE = re.compile(
+    r"(?i)^\s*(?:#{1,6}\s*)?[*>\s]*(?:无法(?:从|在|确定|找到|回答)|"
+    r"证据不足|没有找到|未能找到|未找到|cannot|not enough evidence|insufficient)")
+
 
 def _is_refusal(text: str) -> bool:
-    """带 [S#] 引用的部分回答不算整段拒答。"""
-    return bool(REFUSAL_RE.search(text or "")) and not re.search(r"\[S\d", text or "")
+    """带 [S#] 引用的部分回答不算整段拒答；但开头就明确拒答的仍然算。"""
+    body = text or ""
+    if REFUSAL_HEAD_RE.match(body):
+        return True
+    return bool(REFUSAL_RE.search(body)) and not re.search(r"\[S\d", body)
 
 
 def _extractive_answer(hits: list[dict], limit: int = 3) -> str:
