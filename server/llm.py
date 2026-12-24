@@ -29,7 +29,7 @@ def client() -> AsyncOpenAI:
         _client = AsyncOpenAI(
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key or "none",
-            timeout=httpx.Timeout(600.0, connect=15.0),
+            timeout=600.0,
             max_retries=1,
         )
     return _client
@@ -42,7 +42,7 @@ def embed_client() -> AsyncOpenAI:
         _embed_client = AsyncOpenAI(
             base_url=settings.embed_base_url,
             api_key=settings.embed_api_key or "none",
-            timeout=httpx.Timeout(300.0, connect=10.0),
+            timeout=300.0,
             max_retries=1,
         )
     return _embed_client
