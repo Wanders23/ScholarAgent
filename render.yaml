@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: scholar-agent
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: LLM_PROVIDER
+        value: openai
+      - key: OPENAI_BASE_URL
+        value: https://api.deepseek.com/v1
+      - key: OPENAI_MODEL
+        value: deepseek-chat
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: EMBED_PROVIDER
+        value: openai
+      - key: EMBED_BASE_URL
+        value: https://api.siliconflow.cn/v1
+      - key: OPENAI_EMBED_MODEL
+        value: BAAI/bge-m3
+      - key: EMBED_API_KEY
+        sync: false
+      - key: DATA_DIR
+        value: /app/data
+      - key: OCR_ENABLED
+        value: "true"
