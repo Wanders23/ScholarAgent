@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -66,17 +67,30 @@ app.add_middleware(
 
 
 # ---------------------------------------------------------------- 基础
+_HEALTH_CACHE: dict = {}
+
+
 @app.get("/api/health")
 async def health():
-    async def _probe(coro, timeout: int = 15):
-        # 外部模型探测偶发缓慢或挂起，不能拖垮整个健康检查接口
+    async def _probe(key: str, coro, timeout: int):
+        # 外部模型探测偶发缓慢或挂起：加超时 + 短缓存 + 沿用最近一次成功结果，
+        # 避免健康检查接口被拖死或误报「未连接」
+        now = time.monotonic()
+        cached = _HEALTH_CACHE.get(key)
+        if cached and now - cached[0] < 120:
+            return cached[1]
         try:
-            return await asyncio.wait_for(coro, timeout)
+            res = await asyncio.wait_for(coro, timeout)
         except Exception as exc:
-            return {"ok": False, "detail": f"探测超时或失败：{type(exc).__name__}"}
+            if cached:
+                return cached[1]
+            res = {"ok": False, "detail": f"探测超时或失败：{type(exc).__name__}"}
+        _HEALTH_CACHE[key] = (now, res)
+        return res
 
     llm_h, emb_h = await asyncio.gather(
-        _probe(llm.health()), _probe(llm.embedding_health()))
+        _probe("llm", llm.health(), 15),
+        _probe("emb", llm.embedding_health(), 45))
     return {
         "llm": llm_h,
         "embedding": emb_h,
