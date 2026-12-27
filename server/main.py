@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -67,9 +68,18 @@ app.add_middleware(
 # ---------------------------------------------------------------- 基础
 @app.get("/api/health")
 async def health():
+    async def _probe(coro, timeout: int = 15):
+        # 外部模型探测偶发缓慢或挂起，不能拖垮整个健康检查接口
+        try:
+            return await asyncio.wait_for(coro, timeout)
+        except Exception as exc:
+            return {"ok": False, "detail": f"探测超时或失败：{type(exc).__name__}"}
+
+    llm_h, emb_h = await asyncio.gather(
+        _probe(llm.health()), _probe(llm.embedding_health()))
     return {
-        "llm": await llm.health(),
-        "embedding": await llm.embedding_health(),
+        "llm": llm_h,
+        "embedding": emb_h,
         "index": index.health(),
         "library": library.stats(),
         "ocr": {"enabled": settings.ocr_enabled,
