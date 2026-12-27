@@ -375,7 +375,7 @@ Agent/
 | 代码规范与完整工程                   | `server/`、`web/`、`app.py`，分层模块 + 类型标注 + 注释                                                           |
 | 可复现部署（Docker）               | `Dockerfile` / `docker-compose.yml`，见第五节                                                             |
 | 演示视频（MP4，5–8 分钟，≥1080p）     | [视频演示脚本.md](视频演示脚本.md)：8 段分镜（含数据模块）、逐字讲解词、字幕与兜底方案                          |
-| 在线演示地址                      | https://laughing-spoon-96g6jp67jg7j397jv-8000.app.github.dev （GitHub Codespaces 公网地址，首次打开会出现 GitHub 的「继续」确认页，点一次即进入；也可本地 `python app.py` 复现） |
+| 在线演示地址                      | **http://121.43.225.249:8000** （阿里云 ECS · Ubuntu 22.04 · Docker 部署，7×24 在线，无需登录；也可本地 `python app.py` 复现） |
 | 测试与评测证据                     | `python tests/test_pipeline.py`（33/33）、`eval/report.md`（80 题三方案 + 6 组消融）                             |
 
 演示前建议清空 `data/` 中除 `.gitkeep` 外的运行数据，保证从文献库为空的初始状态开始演示。
