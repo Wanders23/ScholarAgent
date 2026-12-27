@@ -90,7 +90,7 @@ async def health():
 
     llm_h, emb_h = await asyncio.gather(
         _probe("llm", llm.health(), 15),
-        _probe("emb", llm.embedding_health(), 45))
+        _probe("emb", llm.embedding_health(), 90))
     return {
         "llm": llm_h,
         "embedding": emb_h,
